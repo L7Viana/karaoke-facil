@@ -16,7 +16,16 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'logo-wide.png'],
+      includeAssets: [
+        'favicon.ico',
+        'favicon-16.png',
+        'favicon-32.png',
+        'favicon.png',
+        'apple-touch-icon.png',
+        'icon-192.png',
+        'icon-512.png',
+        'logo-wide.png',
+      ],
       manifest: {
         name: 'Karaoke Facil',
         short_name: 'Karaoke Facil',
@@ -29,13 +38,13 @@ export default defineConfig({
         start_url: '/',
         icons: [
           {
-            src: '/icon-192.png',
+            src: '/icon-192.png?v=4',
             sizes: '192x192',
             type: 'image/png',
             purpose: 'any maskable',
           },
           {
-            src: '/icon-512.png',
+            src: '/icon-512.png?v=4',
             sizes: '512x512',
             type: 'image/png',
             purpose: 'any maskable',
