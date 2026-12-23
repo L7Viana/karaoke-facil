@@ -114,7 +114,7 @@ export function QrPairModal({
         </div>
 
         <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-muted)' }}>
-          Vários celulares podem escanear o <strong>mesmo QR Code</strong> para cantar em dupla ou grupo ao mesmo tempo! Cada telefone recebe sua própria nota vocal.
+          Vários celulares podem escanear o <strong>mesmo QR Code</strong> para cantar juntos — as vozes se somam em uma <strong>nota única</strong> para a apresentação!
         </p>
 
         <div className="qr-box">

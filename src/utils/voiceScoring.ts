@@ -183,3 +183,49 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
     usedSimulator,
   };
 }
+
+/**
+ * Combina a avaliação de 2 ou mais microfones em UMA única nota de apresentação
+ * (sem disputa entre cantores), ponderando pelo tempo efetivamente cantado por cada voz.
+ */
+export function combineVoiceBreakdowns(frameLists: VoiceFrame[][]): VoiceScoreBreakdown {
+  const scored = frameLists
+    .map((frames) => ({ frames, breakdown: calculateVoiceScore(frames) }))
+    .filter((x) => x.frames.some((f) => f.voiced && f.freq > 0));
+
+  if (scored.length === 0) {
+    return calculateVoiceScore([]);
+  }
+  if (scored.length === 1) {
+    return scored[0].breakdown;
+  }
+
+  let totalWeight = 0;
+  let pitchSum = 0;
+  let sustainSum = 0;
+  let dynamicsSum = 0;
+  let totalSum = 0;
+  let voicedSecondsSum = 0;
+  let usedSimulator = false;
+
+  for (const item of scored) {
+    const w = Math.max(0.5, item.breakdown.voicedSeconds);
+    totalWeight += w;
+    pitchSum += item.breakdown.pitch * w;
+    sustainSum += item.breakdown.sustain * w;
+    dynamicsSum += item.breakdown.dynamics * w;
+    totalSum += item.breakdown.total * w;
+    voicedSecondsSum += item.breakdown.voicedSeconds;
+    if (item.breakdown.usedSimulator) usedSimulator = true;
+  }
+
+  return {
+    pitch: Math.round(pitchSum / totalWeight),
+    sustain: Math.round(sustainSum / totalWeight),
+    dynamics: Math.round(dynamicsSum / totalWeight),
+    total: Math.round(totalSum / totalWeight),
+    voicedSeconds: Math.round(voicedSecondsSum * 10) / 10,
+    usedSimulator,
+  };
+}
+

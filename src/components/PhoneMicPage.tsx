@@ -15,11 +15,19 @@ import {
 } from 'lucide-react';
 import { CLASSIC_KARAOKE_SONGS } from '../data/presets';
 import type { Singer, YouTubeSearchResult } from '../types';
-import { autoCorrelate, freqToNoteInfo, getAudioContext } from '../utils/audio';
+import {
+  autoCorrelate,
+  calibrateRoomNoise,
+  createVoiceAnalyser,
+  DEFAULT_NOISE_FLOOR,
+  freqToNoteInfo,
+  openVoiceStream,
+} from '../utils/audio';
 import { extractYouTubeId, getYouTubeThumbnail } from '../utils/youtube';
 
 const DEVICE_ID_KEY = 'nota100_phone_device_id';
 const DEVICE_NAME_KEY = 'nota100_phone_device_name';
+const NOISE_FLOOR_KEY = 'nota100_noise_floor';
 
 function getOrCreateDeviceId(): string {
   try {
@@ -61,6 +69,15 @@ export function PhoneMicPage() {
   const [liveNote, setLiveNote] = useState('—');
   const [levelPct, setLevelPct] = useState(0);
   const [warning, setWarning] = useState<string | null>(null);
+  const [noiseFloor, setNoiseFloor] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(NOISE_FLOOR_KEY));
+      return Number.isFinite(saved) && saved >= 0.015 && saved <= 0.2 ? saved : DEFAULT_NOISE_FLOOR;
+    } catch {
+      return DEFAULT_NOISE_FLOOR;
+    }
+  });
+  const [calibrating, setCalibrating] = useState(false);
 
   // Song search state (controle remoto karaokê)
   const [query, setQuery] = useState('');
@@ -74,10 +91,16 @@ export function PhoneMicPage() {
   const streamRef = useRef<MediaStream | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const bufRef = useRef<Float32Array | null>(null);
+  const pipelineCleanupRef = useRef<(() => void) | null>(null);
+  const noiseFloorRef = useRef(noiseFloor);
   const simPhaseRef = useRef(0);
   const lastSendRef = useRef(0);
   const modeRef = useRef<'off' | 'real' | 'sim'>('off');
   const sentTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    noiseFloorRef.current = noiseFloor;
+  }, [noiseFloor]);
 
   const showSent = (title: string) => {
     setSentNotice(title);
@@ -223,9 +246,12 @@ export function PhoneMicPage() {
     modeRef.current = 'off';
     setMicMode('off');
     cancelAnimationFrame(rafRef.current);
+    pipelineCleanupRef.current?.();
+    pipelineCleanupRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     analyserRef.current = null;
+    bufRef.current = null;
     setLevelPct(0);
     setLiveNote('—');
   }, []);
@@ -241,9 +267,9 @@ export function PhoneMicPage() {
       let rms = 0;
 
       if (modeRef.current === 'real' && analyserRef.current && bufRef.current) {
-        const ctx = getAudioContext();
+        const sr = analyserRef.current.context.sampleRate;
         analyserRef.current.getFloatTimeDomainData(bufRef.current as Float32Array<ArrayBuffer>);
-        const res = autoCorrelate(bufRef.current, ctx?.sampleRate ?? 44100);
+        const res = autoCorrelate(bufRef.current, sr, noiseFloorRef.current);
         freq = res.freq;
         rms = res.rms;
       } else {
@@ -309,21 +335,35 @@ export function PhoneMicPage() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = getAudioContext();
-      if (!ctx) throw new Error('AudioContext indisponível');
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 2048;
-      source.connect(analyser);
+      const stream = await openVoiceStream();
+      const pipeline = createVoiceAnalyser(stream);
+      if (!pipeline) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw new Error('AudioContext indisponível');
+      }
       streamRef.current = stream;
-      analyserRef.current = analyser;
-      bufRef.current = new Float32Array(analyser.fftSize);
+      analyserRef.current = pipeline.analyser;
+      bufRef.current = pipeline.buffer;
+      pipelineCleanupRef.current = pipeline.cleanup;
       modeRef.current = 'real';
       setMicMode('real');
     } catch {
       setWarning('Permissão de microfone negada. Libere nas configurações do navegador ou teste no modo simulado.');
     }
+  };
+
+  const handleCalibrate = async () => {
+    if (!analyserRef.current || !bufRef.current || calibrating) return;
+    setCalibrating(true);
+    setWarning(null);
+    const floor = await calibrateRoomNoise(analyserRef.current, bufRef.current, 2000);
+    setNoiseFloor(floor);
+    try {
+      localStorage.setItem(NOISE_FLOOR_KEY, String(floor));
+    } catch {
+      // ignore
+    }
+    setCalibrating(false);
   };
 
   const startSim = () => {
@@ -373,6 +413,8 @@ export function PhoneMicPage() {
   useEffect(() => {
     return () => {
       cancelAnimationFrame(rafRef.current);
+      pipelineCleanupRef.current?.();
+      pipelineCleanupRef.current = null;
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
@@ -555,6 +597,25 @@ export function PhoneMicPage() {
                 <span className="badge mono">Nota: {liveNote}</span>
                 <span className="badge mono">Volume: {levelPct}%</span>
               </div>
+
+              {micMode === 'real' && (
+                <div className="row-wrap" style={{ justifyContent: 'center', gap: 6, marginTop: 12 }}>
+                  <span className="badge badge-success" style={{ fontSize: 11 }}>
+                    Filtro vocal ativo
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={calibrating}
+                    onClick={handleCalibrate}
+                    title="Fique em silêncio por 2s com o som ambiente tocando para filtrar o fundo"
+                  >
+                    {calibrating
+                      ? 'Calibrando (2s)...'
+                      : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+                  </button>
+                </div>
+              )}
 
               {micMode === 'off' && (
                 <button

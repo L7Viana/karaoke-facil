@@ -1,17 +1,97 @@
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
 
+export const DEFAULT_NOISE_FLOOR = 0.022;
+export const MIN_VOCAL_CLARITY = 0.62;
+
+/**
+ * Constraints nativas do navegador para priorizar a voz e reduzir ruído/eco ambiente.
+ * autoGainControl fica desligado para não amplificar o som de fundo durante pausas.
+ */
+export const VOICE_MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: false,
+    channelCount: 1,
+  },
+};
+
+export async function openVoiceStream(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia(VOICE_MIC_CONSTRAINTS);
+  } catch {
+    // Fallback para dispositivos/navegadores que rejeitam alguma constraint específica
+    return navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
 let sharedCtx: AudioContext | null = null;
 
 export function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
   if (!sharedCtx) {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (Ctx) sharedCtx = new Ctx();
   }
   if (sharedCtx && sharedCtx.state === 'suspended') {
     sharedCtx.resume().catch(() => {});
   }
   return sharedCtx;
+}
+
+export interface VoiceAnalyserPipeline {
+  analyser: AnalyserNode;
+  buffer: Float32Array;
+  cleanup: () => void;
+}
+
+/**
+ * Cria cadeia Web Audio com filtro passa-faixa focado na voz humana (85 Hz – 2800 Hz):
+ * - Passa-alta (85 Hz): corta graves de baixo, bumbo, batidas na mesa e ronco da sala.
+ * - Passa-baixa (2800 Hz): corta pratos, chiados e ruídos agudos mantendo os harmônicos da voz.
+ */
+export function createVoiceAnalyser(stream: MediaStream): VoiceAnalyserPipeline | null {
+  const ctx = getAudioContext();
+  if (!ctx) return null;
+
+  const source = ctx.createMediaStreamSource(stream);
+
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = 'highpass';
+  highpass.frequency.value = 85;
+  highpass.Q.value = 0.7;
+
+  const lowpass = ctx.createBiquadFilter();
+  lowpass.type = 'lowpass';
+  lowpass.frequency.value = 2800;
+  lowpass.Q.value = 0.7;
+
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0;
+
+  source.connect(highpass);
+  highpass.connect(lowpass);
+  lowpass.connect(analyser);
+
+  const buffer = new Float32Array(analyser.fftSize);
+
+  return {
+    analyser,
+    buffer,
+    cleanup: () => {
+      try {
+        source.disconnect();
+        highpass.disconnect();
+        lowpass.disconnect();
+        analyser.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    },
+  };
 }
 
 export function playTick(enabled: boolean, freq = 520, duration = 0.045, vol = 0.055): void {
@@ -82,52 +162,141 @@ export function freqToNoteInfo(freq: number): {
   return { midi, nearest, cents, label: midiToNoteName(nearest) };
 }
 
-export function autoCorrelate(buf: Float32Array, sampleRate: number): { freq: number; rms: number } {
-  let rms = 0;
-  for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
-  rms = Math.sqrt(rms / buf.length);
-  if (rms < 0.015) return { freq: -1, rms };
+export interface PitchDetectionResult {
+  freq: number;
+  rms: number;
+  clarity: number;
+}
+
+/**
+ * Calcula RMS simples do buffer (usado também para calibrar o piso de ruído da sala).
+ */
+export function computeRms(buf: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  return Math.sqrt(sum / buf.length);
+}
+
+/**
+ * Autocorrelação normalizada com filtro de clareza vocal e interpolação parabólica:
+ * - Rejeita sinais abaixo de `noiseFloor` (ruído de fundo / eco leve).
+ * - Exige `clarity >= minClarity` (pico harmônico periódico típico de voz humana),
+ *   descartando palmas, conversas, bateria, chiados e som embolado.
+ */
+export function autoCorrelate(
+  buf: Float32Array,
+  sampleRate: number,
+  noiseFloor = DEFAULT_NOISE_FLOOR,
+  minClarity = MIN_VOCAL_CLARITY,
+): PitchDetectionResult {
+  const rms = computeRms(buf);
+  if (rms < noiseFloor) return { freq: -1, rms, clarity: 0 };
+
+  // Remove offset DC para não distorcer a correlação
+  let mean = 0;
+  for (let i = 0; i < buf.length; i++) mean += buf[i];
+  mean /= buf.length;
 
   const size = buf.length;
-  let r1 = 0;
-  let r2 = size - 1;
-  const thres = 0.2;
-  for (let i = 0; i < size / 2; i++) {
-    if (Math.abs(buf[i]) < thres) {
-      r1 = i;
-      break;
-    }
-  }
-  for (let i = 1; i < size / 2; i++) {
-    if (Math.abs(buf[size - i]) < thres) {
-      r2 = size - i;
-      break;
-    }
-  }
+  const maxSamples = Math.floor(size / 2);
+  const minLag = Math.max(12, Math.floor(sampleRate / 980)); // até ~B5
+  const maxLag = Math.min(maxSamples - 2, Math.floor(sampleRate / 80)); // até ~E2
+  if (maxLag <= minLag) return { freq: -1, rms, clarity: 0 };
 
-  const sliced = buf.slice(r1, r2);
-  const len = sliced.length;
-  if (len < 32) return { freq: -1, rms };
+  let energy = 0;
+  for (let i = 0; i < maxSamples; i++) {
+    const v = buf[i] - mean;
+    energy += v * v;
+  }
+  if (energy < 1e-6) return { freq: -1, rms, clarity: 0 };
 
-  const c = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
+  let bestLag = -1;
+  let bestCorr = -1;
+  const corrs = new Float32Array(maxLag + 2);
+
+  for (let lag = minLag; lag <= maxLag; lag++) {
     let sum = 0;
-    for (let j = 0; j < len - i; j++) sum += sliced[j] * sliced[j + i];
-    c[i] = sum;
-  }
-
-  let d = 0;
-  while (d < len - 1 && c[d] > c[d + 1]) d++;
-  let maxVal = -1;
-  let maxPos = -1;
-  for (let i = d; i < len; i++) {
-    if (c[i] > maxVal) {
-      maxVal = c[i];
-      maxPos = i;
+    let lagEnergy = 0;
+    for (let i = 0; i < maxSamples; i++) {
+      const a = buf[i] - mean;
+      const b = buf[i + lag] - mean;
+      sum += a * b;
+      lagEnergy += b * b;
+    }
+    const denom = Math.sqrt(energy * lagEnergy);
+    const norm = denom > 0 ? sum / denom : 0;
+    corrs[lag] = norm;
+    if (norm > bestCorr) {
+      bestCorr = norm;
+      bestLag = lag;
     }
   }
-  if (maxPos <= 0) return { freq: -1, rms };
-  const freq = sampleRate / maxPos;
-  if (freq < 70 || freq > 1050) return { freq: -1, rms };
-  return { freq, rms };
+
+  if (bestLag < minLag || bestCorr < minClarity) {
+    return { freq: -1, rms, clarity: Math.max(0, bestCorr) };
+  }
+
+  // Escolhe o PRIMEIRO pico local forte (evita erro de oitava abaixo como 440Hz -> 220Hz)
+  const peakThreshold = Math.max(minClarity, bestCorr * 0.92);
+  let chosenLag = bestLag;
+  for (let lag = minLag + 1; lag < maxLag; lag++) {
+    if (
+      corrs[lag] >= peakThreshold &&
+      corrs[lag] >= corrs[lag - 1] &&
+      corrs[lag] >= corrs[lag + 1]
+    ) {
+      chosenLag = lag;
+      bestCorr = corrs[lag];
+      break;
+    }
+  }
+  bestLag = chosenLag;
+
+  // Interpolação parabólica para maior precisão em cents
+  let refinedLag = bestLag;
+  if (bestLag > minLag && bestLag < maxLag) {
+    const y1 = corrs[bestLag - 1];
+    const y2 = corrs[bestLag];
+    const y3 = corrs[bestLag + 1];
+    const denom = y1 - 2 * y2 + y3;
+    if (Math.abs(denom) > 1e-6) {
+      refinedLag = bestLag + (0.5 * (y1 - y3)) / denom;
+    }
+  }
+
+  const freq = sampleRate / refinedLag;
+  if (!Number.isFinite(freq) || freq < 80 || freq > 980) {
+    return { freq: -1, rms, clarity: Math.max(0, bestCorr) };
+  }
+
+  return { freq, rms, clarity: Math.min(1, bestCorr) };
+}
+
+/**
+ * Amostra ~2s de ruído ambiente da sala/TV e retorna o piso RMS recomendado.
+ */
+export function calibrateRoomNoise(
+  analyser: AnalyserNode,
+  buffer: Float32Array,
+  durationMs = 2000,
+): Promise<number> {
+  return new Promise((resolve) => {
+    const samples: number[] = [];
+    const start = performance.now();
+
+    const step = () => {
+      analyser.getFloatTimeDomainData(buffer as Float32Array<ArrayBuffer>);
+      samples.push(computeRms(buffer));
+      if (performance.now() - start >= durationMs) {
+        samples.sort((a, b) => a - b);
+        const p85 = samples[Math.floor(samples.length * 0.85)] ?? DEFAULT_NOISE_FLOOR;
+        const floor = Math.max(0.018, Math.min(0.18, Math.round((p85 * 1.45 + 0.008) * 1000) / 1000));
+        resolve(floor);
+        return;
+      }
+      requestAnimationFrame(step);
+    };
+
+    requestAnimationFrame(step);
+  });
 }

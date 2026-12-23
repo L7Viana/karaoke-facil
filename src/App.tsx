@@ -25,14 +25,23 @@ import type {
   VoiceFrame,
   YouTubeSearchResult,
 } from './types';
-import { autoCorrelate, freqToNoteInfo, getAudioContext, midiToNoteName } from './utils/audio';
-import { calculateVoiceScore } from './utils/voiceScoring';
+import {
+  autoCorrelate,
+  calibrateRoomNoise,
+  createVoiceAnalyser,
+  DEFAULT_NOISE_FLOOR,
+  freqToNoteInfo,
+  midiToNoteName,
+  openVoiceStream,
+} from './utils/audio';
+import { calculateVoiceScore, combineVoiceBreakdowns } from './utils/voiceScoring';
 import { extractYouTubeId, getYouTubeThumbnail } from './utils/youtube';
 
 const STORAGE_SINGERS = 'nota100_v2_singers';
 const STORAGE_HISTORY = 'nota100_v2_history';
 const STORAGE_SETTINGS = 'nota100_v2_settings';
 const STORAGE_ROOM = 'nota100_v2_room';
+const STORAGE_NOISE_FLOOR = 'nota100_noise_floor';
 
 const PHONE_COLORS = ['#a855f7', '#38bdf8', '#10b981', '#fb7185', '#f59e0b', '#e879f9'];
 
@@ -88,7 +97,7 @@ function MainKaraokeStage() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
-  const [resultRecords, setResultRecords] = useState<PerformanceRecord[]>([]);
+  const [resultRecord, setResultRecord] = useState<PerformanceRecord | null>(null);
   const [resultKey, setResultKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -119,6 +128,15 @@ function MainKaraokeStage() {
   const [liveLevelPct, setLiveLevelPct] = useState(0);
   const [liveStats, setLiveStats] = useState({ pitch: 0, sustain: 0, dynamics: 0 });
   const [micWarning, setMicWarning] = useState<string | null>(null);
+  const [noiseFloor, setNoiseFloor] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(STORAGE_NOISE_FLOOR));
+      return Number.isFinite(saved) && saved >= 0.015 && saved <= 0.2 ? saved : DEFAULT_NOISE_FLOOR;
+    } catch {
+      return DEFAULT_NOISE_FLOOR;
+    }
+  });
+  const [calibrating, setCalibrating] = useState(false);
 
   // Refs for real-time audio loops & WebSocket
   const wsRef = useRef<WebSocket | null>(null);
@@ -134,12 +152,18 @@ function MainKaraokeStage() {
   const localStreamRef = useRef<MediaStream | null>(null);
   const localAnalyserRef = useRef<AnalyserNode | null>(null);
   const localBufRef = useRef<Float32Array | null>(null);
+  const localCleanupRef = useRef<(() => void) | null>(null);
+  const noiseFloorRef = useRef(noiseFloor);
   const rafRef = useRef<number>(0);
   const simPhaseRef = useRef(0);
   const finishLockRef = useRef(false);
   const selectVideoRef = useRef<(id: string, title: string, channel?: string) => void>(() => {});
   const singersRef = useRef<Singer[]>(singers);
   const activeSingerIdRef = useRef<string | null>(activeSingerId);
+
+  useEffect(() => {
+    noiseFloorRef.current = noiseFloor;
+  }, [noiseFloor]);
 
   const getPhoneColor = useCallback(
     (deviceId: string): string => phoneColors[deviceId] ?? PHONE_COLORS[0],
@@ -502,11 +526,45 @@ function MainKaraokeStage() {
 
   const stopLocalLoop = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
+    localCleanupRef.current?.();
+    localCleanupRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     localAnalyserRef.current = null;
     localBufRef.current = null;
   }, []);
+
+  const handleCalibrateLocal = useCallback(async () => {
+    if (calibrating) return;
+    setCalibrating(true);
+    setMicWarning(null);
+    let tempStream: MediaStream | null = null;
+    let tempCleanup: (() => void) | null = null;
+    try {
+      let targetAnalyser = localAnalyserRef.current;
+      let targetBuf = localBufRef.current;
+      if (!targetAnalyser || !targetBuf) {
+        tempStream = await openVoiceStream();
+        const pipe = createVoiceAnalyser(tempStream);
+        if (!pipe) throw new Error('AudioContext indisponível');
+        targetAnalyser = pipe.analyser;
+        targetBuf = pipe.buffer;
+        tempCleanup = pipe.cleanup;
+      }
+      const floor = await calibrateRoomNoise(targetAnalyser, targetBuf, 2000);
+      setNoiseFloor(floor);
+      try {
+        localStorage.setItem(STORAGE_NOISE_FLOOR, String(floor));
+      } catch { /* ignore */ }
+      notify(`Ruído calibrado (${Math.round(floor * 100)}%)!`);
+    } catch {
+      notify('Não foi possível acessar o microfone para calibrar.');
+    } finally {
+      tempCleanup?.();
+      tempStream?.getTracks().forEach((t) => t.stop());
+      setCalibrating(false);
+    }
+  }, [calibrating, notify]);
 
   useEffect(() => {
     if (scoringState !== 'active') {
@@ -528,11 +586,11 @@ function MainKaraokeStage() {
         if (now - lastTs >= 55) {
           lastTs = now;
           if (micModeRef.current === 'local' && localAnalyserRef.current && localBufRef.current) {
-            const ctx = getAudioContext();
+            const sr = localAnalyserRef.current.context.sampleRate;
             localAnalyserRef.current.getFloatTimeDomainData(
               localBufRef.current as Float32Array<ArrayBuffer>,
             );
-            const { freq, rms } = autoCorrelate(localBufRef.current, ctx?.sampleRate ?? 44100);
+            const { freq, rms } = autoCorrelate(localBufRef.current, sr, noiseFloorRef.current);
             if (freq > 0) {
               const info = freqToNoteInfo(freq);
               ingestSoloFrame({
@@ -597,23 +655,22 @@ function MainKaraokeStage() {
         });
         return;
       }
-      navigator.mediaDevices
-        .getUserMedia({ audio: true })
+      openVoiceStream()
         .then((stream) => {
           if (cancelled) {
             stream.getTracks().forEach((t) => t.stop());
             return;
           }
+          const pipeline = createVoiceAnalyser(stream);
+          if (!pipeline) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
           setMicWarning(null);
-          const ctx = getAudioContext();
-          if (!ctx) return;
-          const src = ctx.createMediaStreamSource(stream);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 2048;
-          src.connect(analyser);
           localStreamRef.current = stream;
-          localAnalyserRef.current = analyser;
-          localBufRef.current = new Float32Array(analyser.fftSize);
+          localAnalyserRef.current = pipeline.analyser;
+          localBufRef.current = pipeline.buffer;
+          localCleanupRef.current = pipeline.cleanup;
           startLoop();
         })
         .catch(() => {
@@ -662,37 +719,44 @@ function MainKaraokeStage() {
     stopLocalLoop();
 
     const now = Date.now();
-    const created: PerformanceRecord[] = [];
+    let record: PerformanceRecord;
 
     if (micModeRef.current === 'phone' && activePhoneIdsRef.current.length >= 2) {
-      // Placar independente para cada celular em dueto/grupo!
-      for (const id of activePhoneIdsRef.current) {
-        const phone = phonesRef.current.find((p) => p.id === id);
-        if (!phone) continue;
-        const frames = phoneFramesRef.current.get(id) ?? [];
-        const breakdown = calculateVoiceScore(frames);
-        const { label, phrase } = pickFunnyPhrase(breakdown.total);
-        created.push({
-          id: `perf_${now}_${id}`,
-          singerName: phone.name,
-          songTitle: currentVideo.title,
-          youtubeId: currentVideo.id,
-          score: breakdown.total,
-          phrase,
-          tierLabel: label,
-          breakdown,
-          micLabel: `Celular: ${phone.name}`,
-          color: getPhoneColor(id),
-          createdAt: now,
-        });
-      }
+      const activeIds = activePhoneIdsRef.current;
+      const frameLists = activeIds.map((id) => phoneFramesRef.current.get(id) ?? []);
+      const breakdown = combineVoiceBreakdowns(frameLists);
+      const { label, phrase } = pickFunnyPhrase(breakdown.total);
+
+      const names = activeIds
+        .map((id) => phonesRef.current.find((p) => p.id === id)?.name)
+        .filter((n): n is string => Boolean(n));
+      const uniqueNames = Array.from(new Set(names));
+      const groupName =
+        uniqueNames.length === 2
+          ? `${uniqueNames[0]} & ${uniqueNames[1]}`
+          : uniqueNames.length > 2
+            ? `${uniqueNames.slice(0, -1).join(', ')} & ${uniqueNames[uniqueNames.length - 1]}`
+            : `Grupo (${activeIds.length} mics)`;
+
+      record = {
+        id: `perf_${now}_grp`,
+        singerName: groupName,
+        songTitle: currentVideo.title,
+        youtubeId: currentVideo.id,
+        score: breakdown.total,
+        phrase,
+        tierLabel: label,
+        breakdown,
+        micLabel: `Grupo (${activeIds.length} microfones)`,
+        createdAt: now,
+      };
     } else if (micModeRef.current === 'phone' && activePhoneIdsRef.current.length === 1) {
       const id = activePhoneIdsRef.current[0];
       const phone = phonesRef.current.find((p) => p.id === id);
       const frames = phoneFramesRef.current.get(id) ?? [];
       const breakdown = calculateVoiceScore(frames);
       const { label, phrase } = pickFunnyPhrase(breakdown.total);
-      created.push({
+      record = {
         id: `perf_${now}_${id}`,
         singerName: activeSingerId ? activeSingerName : phone?.name || activeSingerName,
         songTitle: currentVideo.title,
@@ -704,11 +768,11 @@ function MainKaraokeStage() {
         micLabel: phone ? `Celular: ${phone.name}` : 'Celular',
         color: getPhoneColor(id),
         createdAt: now,
-      });
+      };
     } else {
       const breakdown = calculateVoiceScore(soloFramesRef.current);
       const { label, phrase } = pickFunnyPhrase(breakdown.total);
-      created.push({
+      record = {
         id: `perf_${now}_${Math.random().toString(36).slice(2, 6)}`,
         singerName: activeSingerName,
         songTitle: currentVideo.title,
@@ -719,11 +783,11 @@ function MainKaraokeStage() {
         breakdown,
         micLabel: currentMicLabel,
         createdAt: now,
-      });
+      };
     }
 
-    setHistory((prev) => [...created, ...prev]);
-    setResultRecords(created);
+    setHistory((prev) => [record, ...prev]);
+    setResultRecord(record);
     setResultKey((k) => k + 1);
   }, [activeSingerId, activeSingerName, currentMicLabel, currentVideo, getPhoneColor, stopLocalLoop]);
 
@@ -865,7 +929,7 @@ function MainKaraokeStage() {
         history={history}
         onReplayRecord={(r) => {
           setSidebarOpen(false);
-          setResultRecords([r]);
+          setResultRecord(r);
           setResultKey((k) => k + 1);
         }}
         onClearHistory={() => {
@@ -1089,10 +1153,26 @@ function MainKaraokeStage() {
                 Avaliação Exclusiva de Voz
               </span>
               <span className="chip" style={{ fontSize: 11.5 }}>{currentMicLabel}</span>
+              <span className="badge badge-success" style={{ fontSize: 11 }}>
+                Filtro vocal
+              </span>
+              {micMode === 'local' && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                  disabled={calibrating}
+                  onClick={handleCalibrateLocal}
+                  title="Fique em silêncio por 2s com o som ambiente tocando para calibrar o corte de ruído"
+                >
+                  {calibrating ? 'Calibrando...' : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+                </button>
+              )}
             </div>
 
             {isGroupMode ? (
               <div className="voice-live-pills">
+                <span className="chip mono">Nota única (grupo): {liveNote}</span>
                 {activePhonesList.map((p) => {
                   const col = getPhoneColor(p.id);
                   const st = phoneLiveStats[p.id];
@@ -1103,7 +1183,7 @@ function MainKaraokeStage() {
                       style={{ borderColor: col, color: 'var(--text)' }}
                     >
                       <span className="phone-color-dot" style={{ background: col }} />
-                      {p.name}: {st ? `${st.note} · ${st.total}` : '—'}
+                      {p.name}: {st ? st.note : '—'}
                     </span>
                   );
                 })}
@@ -1148,11 +1228,11 @@ function MainKaraokeStage() {
 
       <ResultModal
         key={resultKey}
-        records={resultRecords}
+        record={resultRecord}
         soundEnabled={settings.sound}
-        onClose={() => setResultRecords([])}
+        onClose={() => setResultRecord(null)}
         onSingAgain={() => {
-          setResultRecords([]);
+          setResultRecord(null);
           resetScoringBuffers();
           setCurrentVideo(null);
           setScoringState('idle');
