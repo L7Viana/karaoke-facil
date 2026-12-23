@@ -138,6 +138,8 @@ function MainKaraokeStage() {
   const simPhaseRef = useRef(0);
   const finishLockRef = useRef(false);
   const selectVideoRef = useRef<(id: string, title: string, channel?: string) => void>(() => {});
+  const singersRef = useRef<Singer[]>(singers);
+  const activeSingerIdRef = useRef<string | null>(activeSingerId);
 
   const getPhoneColor = useCallback(
     (deviceId: string): string => phoneColors[deviceId] ?? PHONE_COLORS[0],
@@ -176,7 +178,12 @@ function MainKaraokeStage() {
     try {
       localStorage.setItem(STORAGE_SINGERS, JSON.stringify(singers));
     } catch { /* ignore */ }
+    singersRef.current = singers;
   }, [singers]);
+
+  useEffect(() => {
+    activeSingerIdRef.current = activeSingerId;
+  }, [activeSingerId]);
 
   useEffect(() => {
     try {
@@ -386,6 +393,16 @@ function MainKaraokeStage() {
 
       ws.onopen = () => {
         ws.send(JSON.stringify({ type: 'join_host', room: roomCode }));
+        if (singersRef.current.length > 0) {
+          ws.send(
+            JSON.stringify({
+              type: 'sync_singers',
+              room: roomCode,
+              singers: singersRef.current,
+              activeSingerId: activeSingerIdRef.current,
+            }),
+          );
+        }
       };
 
       ws.onmessage = (ev) => {
@@ -394,6 +411,8 @@ function MainKaraokeStage() {
             type: string;
             phones?: ConnectedPhone[];
             activePhoneIds?: string[];
+            singers?: Singer[];
+            activeSingerId?: string | null;
             deviceId?: string;
             freq?: number;
             midi?: number;
@@ -422,6 +441,13 @@ function MainKaraokeStage() {
                   ? `${newest.name} entrou! (${list.length} celulares conectados)`
                   : `Celular conectado: ${newest.name}`,
               );
+            }
+          } else if (msg.type === 'singers_update') {
+            if (Array.isArray(msg.singers)) {
+              setSingers(msg.singers);
+            }
+            if (msg.activeSingerId !== undefined) {
+              setActiveSingerId(msg.activeSingerId);
             }
           } else if (msg.type === 'voice_frame' && msg.deviceId) {
             if (
@@ -794,6 +820,9 @@ function MainKaraokeStage() {
         onSelectSinger={(id) => {
           setActiveSingerId(id);
           setSidebarOpen(false);
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'select_singer', room: roomCode, id }));
+          }
         }}
         onAddSinger={(name) => {
           const item: Singer = {
@@ -803,11 +832,19 @@ function MainKaraokeStage() {
           };
           setSingers((prev) => [...prev, item]);
           setActiveSingerId(item.id);
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({ type: 'add_singer', room: roomCode, id: item.id, name }),
+            );
+          }
           notify(`${name} selecionado(a)!`);
         }}
         onRemoveSinger={(id) => {
           setSingers((prev) => prev.filter((s) => s.id !== id));
           if (activeSingerId === id) setActiveSingerId(null);
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'remove_singer', room: roomCode, id }));
+          }
         }}
         micMode={micMode}
         onChangeMicMode={(mode) => {
@@ -1076,7 +1113,7 @@ function MainKaraokeStage() {
                 <span className="chip mono">Nota: {liveNote}</span>
                 <span className="chip mono">Afinação: {liveStats.pitch || '—'}</span>
                 <span className="chip mono">Sustentação: {liveStats.sustain || '—'}</span>
-                <span className="chip mono">Dinâmica: {liveStats.dynamics || '—'}</span>
+                <span className="chip mono">Expressividade: {liveStats.dynamics || '—'}</span>
               </div>
             )}
           </div>

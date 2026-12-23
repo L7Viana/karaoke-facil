@@ -193,7 +193,7 @@ export function ResultModal({
                     <strong className="mono">{topRecord.breakdown.sustain}</strong>
                   </div>
                   <div className="result-metric">
-                    <span>Dinâmica</span>
+                    <span>Expressividade</span>
                     <strong className="mono">{topRecord.breakdown.dynamics}</strong>
                   </div>
                 </div>
@@ -260,7 +260,7 @@ export function ResultModal({
                             Sustentação: {r.breakdown.sustain}
                           </span>
                           <span className="chip mono" style={{ fontSize: 11 }}>
-                            Dinâmica: {r.breakdown.dynamics}
+                            Expressividade: {r.breakdown.dynamics}
                           </span>
                         </div>
                       </>

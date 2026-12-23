@@ -5,14 +5,16 @@ import {
   Mic,
   MicOff,
   Play,
+  Plus,
   Radio,
   Search,
   Smartphone,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import { CLASSIC_KARAOKE_SONGS } from '../data/presets';
-import type { YouTubeSearchResult } from '../types';
+import type { Singer, YouTubeSearchResult } from '../types';
 import { autoCorrelate, freqToNoteInfo, getAudioContext } from '../utils/audio';
 import { extractYouTubeId, getYouTubeThumbnail } from '../utils/youtube';
 
@@ -48,6 +50,11 @@ export function PhoneMicPage() {
   const [totalActive, setTotalActive] = useState(1);
   const [sessionSong, setSessionSong] = useState('');
   const [sessionScoring, setSessionScoring] = useState(false);
+
+  // Synced singers from room (register & pick right on the phone!)
+  const [singers, setSingers] = useState<Singer[]>([]);
+  const [selectedSingerId, setSelectedSingerId] = useState<string | null>(null);
+  const [newSingerName, setNewSingerName] = useState('');
 
   const [view, setView] = useState<'mic' | 'search'>('mic');
   const [micMode, setMicMode] = useState<'off' | 'real' | 'sim'>('off');
@@ -101,14 +108,7 @@ export function PhoneMicPage() {
       setSearchError('Sem conexão com o palco. Aguarde reconectar e tente novamente.');
       return;
     }
-    ws.send(
-      JSON.stringify({
-        type: 'play_song',
-        room,
-        deviceId,
-        video,
-      }),
-    );
+    ws.send(JSON.stringify({ type: 'play_song', room, deviceId, video }));
     showSent(video.title);
     setView('mic');
   };
@@ -142,12 +142,23 @@ export function PhoneMicPage() {
             isActive?: boolean;
             totalActive?: number;
             session?: { active?: boolean; songTitle?: string };
+            singers?: Singer[];
+            activeSingerId?: string | null;
           };
           if (msg.type === 'phone_status') {
             setIsActiveOnStage(Boolean(msg.isActive));
             setTotalActive(Math.max(1, Number(msg.totalActive) || 1));
             setSessionSong(msg.session?.songTitle || '');
             setSessionScoring(Boolean(msg.session?.active));
+          } else if (msg.type === 'singers_update') {
+            setSingers(msg.singers ?? []);
+            setSelectedSingerId((prev) => {
+              // Se o cantor anterior foi removido, acompanha o palco
+              if (prev && !(msg.singers ?? []).some((s) => s.id === prev)) {
+                return msg.activeSingerId ?? null;
+              }
+              return prev ?? msg.activeSingerId ?? null;
+            });
           }
         } catch {
           // ignore
@@ -171,17 +182,40 @@ export function PhoneMicPage() {
     };
   }, [room, deviceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleRename = (val: string) => {
+  const saveLocalName = (val: string) => {
     setDeviceName(val);
     try {
       localStorage.setItem(DEVICE_NAME_KEY, val);
     } catch {
       // ignore
     }
+  };
+
+  const handleAddSinger = () => {
+    const clean = newSingerName.trim();
+    if (!clean) return;
+    const id = `sg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    setNewSingerName('');
+    setSelectedSingerId(id);
+    saveLocalName(clean);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({ type: 'rename_phone', room, deviceId, deviceName: val }),
-      );
+      wsRef.current.send(JSON.stringify({ type: 'add_singer', room, id, name: clean }));
+    }
+  };
+
+  const handleSelectSinger = (singer: Singer | null) => {
+    const id = singer?.id ?? null;
+    const name = singer?.name ?? 'Convidado(a)';
+    setSelectedSingerId(id);
+    saveLocalName(name);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'select_singer', room, id, name }));
+    }
+  };
+
+  const handleRemoveSinger = (id: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'remove_singer', room, id }));
     }
   };
 
@@ -406,20 +440,73 @@ export function PhoneMicPage() {
 
         {view === 'mic' ? (
           <>
-            <div className="field" style={{ marginBottom: 14 }}>
-              <label className="label" htmlFor="ph-name">Nome deste telefone (ou cantor)</label>
-              <input
-                id="ph-name"
-                type="text"
-                className="input"
-                value={deviceName}
-                maxLength={32}
-                onChange={(e) => handleRename(e.target.value)}
-                placeholder="Ex.: iPhone da Ana"
-              />
+            {/* Quem está cantando (sincronizado com o palco e outros celulares!) */}
+            <div className="phone-singer-box">
+              <div className="row-between" style={{ marginBottom: 8 }}>
+                <span className="sidebar-label">
+                  <User size={12} /> Quem está cantando?
+                </span>
+                <span style={{ fontSize: 11, color: 'var(--text-subtle)' }}>opcional</span>
+              </div>
+
+              <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+                <input
+                  type="text"
+                  className="input"
+                  style={{ minHeight: 34, fontSize: 12.5, padding: '0 10px' }}
+                  value={newSingerName}
+                  maxLength={32}
+                  onChange={(e) => setNewSingerName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddSinger();
+                  }}
+                  placeholder="Cadastrar nome..."
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon btn-sm"
+                  style={{ width: 34, height: 34, flexShrink: 0 }}
+                  onClick={handleAddSinger}
+                  aria-label="Cadastrar cantor"
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
+
+              <div className="singer-chips">
+                <button
+                  type="button"
+                  className={`singer-btn${selectedSingerId === null ? ' active' : ''}`}
+                  onClick={() => handleSelectSinger(null)}
+                >
+                  <span>Convidado(a)</span>
+                </button>
+                {singers.map((s) => {
+                  const active = selectedSingerId === s.id;
+                  return (
+                    <div key={s.id} className={`singer-btn${active ? ' active' : ''}`}>
+                      <button
+                        type="button"
+                        className="singer-select-inner truncate"
+                        onClick={() => handleSelectSinger(s)}
+                      >
+                        {s.name}
+                      </button>
+                      <button
+                        type="button"
+                        className="singer-del"
+                        onClick={() => handleRemoveSinger(s.id)}
+                        aria-label={`Remover ${s.name}`}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className={`phone-stage-banner${isActiveOnStage ? ' on-air' : ''}`}>
+            <div className={`phone-stage-banner${isActiveOnStage ? ' on-air' : ''}`} style={{ marginTop: 12 }}>
               <div className="row" style={{ gap: 7, justifyContent: 'center' }}>
                 {isActiveOnStage ? <Radio size={15} /> : <Smartphone size={15} />}
                 <strong>
@@ -441,7 +528,7 @@ export function PhoneMicPage() {
               )}
             </div>
 
-            <div className="phone-mic-center">
+            <div className="phone-mic-center" style={{ paddingTop: 22 }}>
               <div
                 className={`phone-mic-ring${micMode !== 'off' ? ' active' : ''}`}
                 style={{
@@ -464,7 +551,7 @@ export function PhoneMicPage() {
                 )}
               </div>
 
-              <div className="row" style={{ gap: 10, justifyContent: 'center', marginTop: 16 }}>
+              <div className="row" style={{ gap: 10, justifyContent: 'center', marginTop: 14 }}>
                 <span className="badge mono">Nota: {liveNote}</span>
                 <span className="badge mono">Volume: {levelPct}%</span>
               </div>

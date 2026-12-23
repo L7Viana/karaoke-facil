@@ -212,7 +212,7 @@ if (fs.existsSync(distDir)) {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-// rooms: Map<roomCode, { hosts: Set<WebSocket>, phones: Map<deviceId, { ws, name, connectedAt }>, activePhoneIds: Set<string>, session: { active: boolean, songTitle: string } }>
+// rooms: Map<roomCode, { hosts, phones, activePhoneIds, singers, activeSingerId, session }>
 const rooms = new Map();
 
 function getRoom(code) {
@@ -224,6 +224,8 @@ function getRoom(code) {
       hosts: new Set(),
       phones: new Map(),
       activePhoneIds: new Set(),
+      singers: [],
+      activeSingerId: null,
       session: { active: false, songTitle: '' },
     });
   }
@@ -234,6 +236,17 @@ function sendJson(ws, payload) {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(payload));
   }
+}
+
+function broadcastSingers(room) {
+  const payload = {
+    type: 'singers_update',
+    room: room.code,
+    singers: room.singers,
+    activeSingerId: room.activeSingerId,
+  };
+  for (const host of room.hosts) sendJson(host, payload);
+  for (const info of room.phones.values()) sendJson(info.ws, payload);
 }
 
 function serializePhones(room) {
@@ -302,6 +315,12 @@ wss.on('connection', (ws) => {
         activePhoneId: activePhoneIds[0] || null,
         phones: serializePhones(room),
       });
+      sendJson(ws, {
+        type: 'singers_update',
+        room: room.code,
+        singers: room.singers,
+        activeSingerId: room.activeSingerId,
+      });
       return;
     }
 
@@ -321,10 +340,81 @@ wss.on('connection', (ws) => {
       // Ativa automaticamente todo celular que entra (suporte a dueto/grupo!)
       room.activePhoneIds.add(deviceId);
       broadcastPhones(room);
+      sendJson(ws, {
+        type: 'singers_update',
+        room: room.code,
+        singers: room.singers,
+        activeSingerId: room.activeSingerId,
+      });
       return;
     }
 
     if (!currentRoom) return;
+
+    if (msg.type === 'sync_singers' && role === 'host' && Array.isArray(msg.singers)) {
+      if (currentRoom.singers.length === 0 && msg.singers.length > 0) {
+        currentRoom.singers = msg.singers
+          .filter((s) => s && typeof s.name === 'string' && s.name.trim())
+          .slice(0, 40)
+          .map((s) => ({
+            id: String(s.id || `sg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+            name: String(s.name).trim().slice(0, 32),
+            createdAt: Number(s.createdAt) || Date.now(),
+          }));
+        currentRoom.activeSingerId =
+          msg.activeSingerId && currentRoom.singers.some((s) => s.id === msg.activeSingerId)
+            ? String(msg.activeSingerId)
+            : null;
+        broadcastSingers(currentRoom);
+      }
+      return;
+    }
+
+    if (msg.type === 'add_singer') {
+      const name = String(msg.name || '').trim().slice(0, 32);
+      if (!name) return;
+      const existing = currentRoom.singers.find(
+        (s) => s.name.toLowerCase() === name.toLowerCase(),
+      );
+      const singer = existing || {
+        id: String(msg.id || `sg_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`),
+        name,
+        createdAt: Date.now(),
+      };
+      if (!existing) currentRoom.singers.push(singer);
+      currentRoom.activeSingerId = singer.id;
+      if (role === 'phone' && deviceId) {
+        const info = currentRoom.phones.get(deviceId);
+        if (info) info.name = singer.name;
+        broadcastPhones(currentRoom);
+      }
+      broadcastSingers(currentRoom);
+      return;
+    }
+
+    if (msg.type === 'remove_singer') {
+      const targetId = String(msg.id || '');
+      if (!targetId) return;
+      currentRoom.singers = currentRoom.singers.filter((s) => s.id !== targetId);
+      if (currentRoom.activeSingerId === targetId) {
+        currentRoom.activeSingerId = null;
+      }
+      broadcastSingers(currentRoom);
+      return;
+    }
+
+    if (msg.type === 'select_singer') {
+      const targetId = msg.id ? String(msg.id) : null;
+      const found = targetId ? currentRoom.singers.find((s) => s.id === targetId) : null;
+      currentRoom.activeSingerId = found ? found.id : null;
+      if (role === 'phone' && deviceId) {
+        const info = currentRoom.phones.get(deviceId);
+        if (info) info.name = found ? found.name : 'Convidado(a)';
+        broadcastPhones(currentRoom);
+      }
+      broadcastSingers(currentRoom);
+      return;
+    }
 
     if (msg.type === 'rename_phone' && role === 'phone' && deviceId) {
       const info = currentRoom.phones.get(deviceId);

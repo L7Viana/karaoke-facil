@@ -1,12 +1,39 @@
 import type { VoiceFrame, VoiceScoreBreakdown } from '../types';
 
 /**
- * Calcula a nota exclusivamente com base na voz e no desempenho cantando,
- * com critérios rigorosos para tornar notas altas realmente merecidas:
- * - Afinação (60%): precisão em relação às notas (≤12 / ≤20 cents), desvio médio e estabilidade em notas sustentadas
- * - Sustentação & Controle (22%): presença vocal, continuidade de frases e firmeza de tom
- * - Dinâmica & Expressividade (18%): projeção clara (sem sussurro nem grito estourado) e variação expressiva
- * - Participação mínima: cantar menos de 18s reduz proporcionalmente a nota final
+ * Filtra picos isolados de 1 frame (ruído de microfone ou salto de oitava momentâneo)
+ * antes de avaliar a afinação real do cantor.
+ */
+function smoothGlitches(voiced: VoiceFrame[]): VoiceFrame[] {
+  if (voiced.length < 3) return voiced;
+  const cleaned: VoiceFrame[] = [];
+  for (let i = 0; i < voiced.length; i++) {
+    const prev = voiced[i - 1];
+    const curr = voiced[i];
+    const next = voiced[i + 1];
+    if (prev && next) {
+      const jumpPrev = Math.abs(curr.midi - prev.midi);
+      const jumpNext = Math.abs(curr.midi - next.midi);
+      const span = Math.abs(prev.midi - next.midi);
+      // Pico isolado (ex.: microfone captou harmônico/barulho por 1 frame)
+      if (jumpPrev >= 8 && jumpNext >= 8 && span <= 4) {
+        continue;
+      }
+    }
+    cleaned.push(curr);
+  }
+  return cleaned;
+}
+
+/**
+ * Avaliação vocal equilibrada (meio-termo entre divertido e criterioso):
+ * - Afinação (50%): desvio médio em cents, taxa de acerto (≤18 / ≤30 cents), com filtro de ruído
+ *   e tolerância natural ao vibrato.
+ * - Sustentação & Controle (25%): presença vocal nas frases (considerando intros/solos instrumentais),
+ *   fluidez melódica e firmeza de tom.
+ * - Projeção & Expressividade (25%): volume vocal firme (sem sussurro nem grito estourado) e
+ *   variação expressiva ao longo da música.
+ * - Participação mínima: 10s cantados já liberam 100% da nota (evita nota alta cantando só 2s).
  */
 export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
   if (frames.length === 0) {
@@ -20,69 +47,71 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
     };
   }
 
-  const voiced = frames.filter((f) => f.voiced && f.freq > 0);
+  const rawVoiced = frames.filter((f) => f.voiced && f.freq > 0);
   const usedSimulator = frames.some((f) => f.simulated);
-  const voicedSeconds = Math.round(voiced.length * 0.06 * 10) / 10;
+  const voicedSeconds = Math.round(rawVoiced.length * 0.06 * 10) / 10;
 
-  if (voiced.length < 6) {
+  if (rawVoiced.length < 4) {
     return {
-      pitch: 6,
-      sustain: 5,
-      dynamics: 8,
-      total: 6,
+      pitch: 12,
+      sustain: 10,
+      dynamics: 12,
+      total: 12,
       voicedSeconds,
       usedSimulator,
     };
   }
 
-  // 1) Afinação (0–100) — rigorosa
+  const voiced = smoothGlitches(rawVoiced);
+
+  // 1) Afinação (50%) — justa para vozes reais com vibrato natural
   const absCentsList = voiced.map((f) => Math.min(50, Math.abs(f.cents)));
   const avgAbsCents = absCentsList.reduce((sum, c) => sum + c, 0) / absCentsList.length;
 
-  let within12 = 0;
-  let within20 = 0;
-  let offKey = 0;
+  let within15 = 0;
+  let within24 = 0;
+  let veryOff = 0;
   for (const c of absCentsList) {
-    if (c <= 12) within12++;
-    if (c <= 20) within20++;
-    if (c > 26) offKey++;
+    if (c <= 15) within15++;
+    if (c <= 24) within24++;
+    if (c > 30) veryOff++;
   }
-  const rate12 = within12 / absCentsList.length;
-  const rate20 = within20 / absCentsList.length;
-  const offKeyRate = offKey / absCentsList.length;
+  const rate15 = within15 / absCentsList.length;
+  const rate24 = within24 / absCentsList.length;
+  const veryOffRate = veryOff / absCentsList.length;
 
   let pitchCurve: number;
-  if (avgAbsCents <= 6) {
-    pitchCurve = 98 - avgAbsCents * 1.1;
-  } else if (avgAbsCents <= 14) {
-    pitchCurve = 91.4 - (avgAbsCents - 6) * 2.85;
-  } else if (avgAbsCents <= 24) {
-    pitchCurve = 68.6 - (avgAbsCents - 14) * 2.95;
+  if (avgAbsCents <= 8) {
+    pitchCurve = 98 - avgAbsCents * 0.85; // 91.2–98
+  } else if (avgAbsCents <= 18) {
+    pitchCurve = 91.2 - (avgAbsCents - 8) * 2.1; // 70.2–91.2
+  } else if (avgAbsCents <= 30) {
+    pitchCurve = 70.2 - (avgAbsCents - 18) * 2.4; // 41.4–70.2
   } else {
-    pitchCurve = 39.1 - (avgAbsCents - 24) * 1.4;
+    pitchCurve = 41.4 - (avgAbsCents - 30) * 1.45; // 12.4–41.4
   }
 
-  const accuracyScore = (rate12 * 0.65 + rate20 * 0.35) * 100;
+  const accuracyScore = (rate15 * 0.64 + rate24 * 0.36) * 100;
 
-  // Penalidade para oscilação brusca dentro de uma mesma nota
+  // Penalidade leve apenas para oscilações fortes (tolera vibrato natural)
   const diffs: number[] = [];
   for (let i = 1; i < voiced.length; i++) {
-    if (Math.abs(voiced[i].midi - voiced[i - 1].midi) < 0.75) {
+    if (Math.abs(voiced[i].midi - voiced[i - 1].midi) < 0.85) {
       diffs.push(Math.abs(voiced[i].cents - voiced[i - 1].cents));
     }
   }
-  const avgJitter = diffs.length ? diffs.reduce((a, b) => a + b, 0) / diffs.length : 10;
-  const wobblePenalty = Math.max(0, Math.min(18, (avgJitter - 5.5) * 1.1));
-  const offKeyPenalty = offKeyRate * 22;
+  const avgJitter = diffs.length ? diffs.reduce((a, b) => a + b, 0) / diffs.length : 8;
+  const wobblePenalty = Math.max(0, Math.min(13, (avgJitter - 9) * 0.85));
+  const offPenalty = veryOffRate * 18;
 
   const pitch = Math.max(
-    6,
-    Math.min(100, Math.round(pitchCurve * 0.55 + accuracyScore * 0.45 - wobblePenalty - offKeyPenalty)),
+    10,
+    Math.min(100, Math.round(pitchCurve * 0.56 + accuracyScore * 0.44 - wobblePenalty - offPenalty)),
   );
 
-  // 2) Sustentação & Controle (0–100) — inclui firmeza tonal
-  const voicedRatio = voiced.length / Math.max(1, frames.length);
-  const presenceFactor = Math.min(1, Math.pow(voicedRatio / 0.68, 1.35));
+  // 2) Sustentação & Controle (25%) — tolera intros/solos instrumentais
+  const voicedRatio = rawVoiced.length / Math.max(1, frames.length);
+  const presenceFactor = Math.min(1, Math.pow(voicedRatio / 0.58, 1.15));
 
   let smoothTransitions = 0;
   let totalTransitions = 0;
@@ -96,12 +125,12 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
     if (curr.voiced && prev.voiced) {
       currentRun++;
       totalTransitions++;
-      if (Math.abs(curr.midi - prev.midi) <= 4 && Math.abs(curr.cents - prev.cents) <= 18) {
+      if (Math.abs(curr.midi - prev.midi) <= 5.5) {
         smoothTransitions++;
       }
     } else if (!curr.voiced && prev.voiced) {
       totalRuns++;
-      if (currentRun >= 6) sustainedRuns++;
+      if (currentRun >= 5) sustainedRuns++;
       currentRun = 0;
     } else if (curr.voiced && !prev.voiced) {
       currentRun = 1;
@@ -109,40 +138,40 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
   }
   if (frames[frames.length - 1].voiced) {
     totalRuns++;
-    if (currentRun >= 6) sustainedRuns++;
+    if (currentRun >= 5) sustainedRuns++;
   }
 
-  const smoothness = totalTransitions > 0 ? smoothTransitions / totalTransitions : 0.35;
-  const runQuality = totalRuns > 0 ? sustainedRuns / totalRuns : 0.35;
-  const sustainRaw = presenceFactor * 44 + smoothness * 34 + runQuality * 22;
+  const smoothness = totalTransitions > 0 ? smoothTransitions / totalTransitions : 0.45;
+  const runQuality = totalRuns > 0 ? sustainedRuns / totalRuns : 0.45;
+  const sustainRaw = presenceFactor * 46 + smoothness * 32 + runQuality * 22;
   const sustain = Math.max(
-    8,
-    Math.min(100, Math.round(sustainRaw * (0.55 + 0.45 * (pitch / 100)))),
+    14,
+    Math.min(100, Math.round(sustainRaw * (0.6 + 0.4 * (pitch / 100)))),
   );
 
-  // 3) Dinâmica & Expressividade (0–100)
+  // 3) Projeção & Expressividade (25%)
   const avgRms = voiced.reduce((sum, f) => sum + f.rms, 0) / voiced.length;
   const variance =
     voiced.reduce((sum, f) => sum + Math.pow(f.rms - avgRms, 2), 0) / voiced.length;
   const stdRms = Math.sqrt(variance);
 
   let projection: number;
-  if (avgRms < 0.05) {
-    projection = (avgRms / 0.05) * 32;
-  } else if (avgRms <= 0.16) {
-    projection = 32 + ((avgRms - 0.05) / 0.11) * 40;
-  } else if (avgRms <= 0.27) {
-    projection = 72;
+  if (avgRms < 0.038) {
+    projection = (avgRms / 0.038) * 36;
+  } else if (avgRms <= 0.13) {
+    projection = 36 + ((avgRms - 0.038) / 0.092) * 38;
+  } else if (avgRms <= 0.28) {
+    projection = 74;
   } else {
-    projection = Math.max(36, 72 - (avgRms - 0.27) * 165);
+    projection = Math.max(42, 74 - (avgRms - 0.28) * 140);
   }
 
-  const expressivity = Math.min(28, (stdRms / 0.06) * 28);
-  const dynamics = Math.max(10, Math.min(100, Math.round(projection + expressivity)));
+  const expressivity = Math.min(26, (stdRms / 0.05) * 26);
+  const dynamics = Math.max(16, Math.min(100, Math.round(projection + expressivity)));
 
-  // Fator de tempo mínimo de canto (exige pelo menos 18s de voz ativa para nota cheia)
-  const coverageFactor = voicedSeconds >= 18 ? 1 : 0.25 + 0.75 * (voicedSeconds / 18);
-  const rawTotal = pitch * 0.6 + sustain * 0.22 + dynamics * 0.18;
+  // Fator de tempo mínimo: 12s cantados liberam 100% da nota
+  const coverageFactor = voicedSeconds >= 12 ? 1 : 0.32 + 0.68 * (voicedSeconds / 12);
+  const rawTotal = pitch * 0.5 + sustain * 0.25 + dynamics * 0.25;
   const total = Math.max(0, Math.min(100, Math.round(rawTotal * coverageFactor)));
 
   return {
