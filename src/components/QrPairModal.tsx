@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Smartphone, Wifi, X } from 'lucide-react';
+import { Check, Copy, Smartphone, Users, Wifi, X } from 'lucide-react';
 import type { ConnectedPhone } from '../types';
 
 interface QrPairModalProps {
   open: boolean;
   roomCode: string;
   phones: ConnectedPhone[];
-  activePhoneId: string | null;
-  onSelectPhone: (deviceId: string) => void;
+  activePhoneIds: string[];
+  getPhoneColor: (deviceId: string) => string;
+  onTogglePhone: (deviceId: string) => void;
+  onSetAllPhones: (active: boolean) => void;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
@@ -17,8 +19,10 @@ export function QrPairModal({
   open,
   roomCode,
   phones,
-  activePhoneId,
-  onSelectPhone,
+  activePhoneIds,
+  getPhoneColor,
+  onTogglePhone,
+  onSetAllPhones,
   onClose,
   onNotify,
 }: QrPairModalProps) {
@@ -79,21 +83,25 @@ export function QrPairModal({
     }
   };
 
+  const allActive = phones.length > 0 && phones.every((p) => activePhoneIds.includes(p.id));
+
   return (
     <div
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Conectar celular como microfone"
+      aria-label="Conectar celulares como microfone"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="qr-modal">
-        <div className="row-between" style={{ marginBottom: 14 }}>
+        <div className="row-between" style={{ marginBottom: 12 }}>
           <div className="row" style={{ gap: 8 }}>
-            <Smartphone size={18} style={{ color: 'var(--primary)' }} />
-            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800 }}>Usar celular como microfone</h2>
+            <Users size={18} style={{ color: 'var(--primary)' }} />
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800 }}>
+              Conectar celulares ({activePhoneIds.length} no palco)
+            </h2>
           </div>
           <button
             type="button"
@@ -105,15 +113,15 @@ export function QrPairModal({
           </button>
         </div>
 
-        <p style={{ margin: '0 0 16px', fontSize: 13, color: 'var(--text-muted)' }}>
-          Aponte a câmera do celular (na mesma rede Wi-Fi) para o QR Code abaixo. Ele vira um microfone sem fio na hora!
+        <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-muted)' }}>
+          Vários celulares podem escanear o <strong>mesmo QR Code</strong> para cantar em dupla ou grupo ao mesmo tempo! Cada telefone recebe sua própria nota vocal.
         </p>
 
         <div className="qr-box">
           {qrDataUrl ? (
-            <img src={qrDataUrl} alt="QR Code para parear celular como microfone" width={220} height={220} />
+            <img src={qrDataUrl} alt="QR Code para parear celulares como microfone" width={210} height={210} />
           ) : (
-            <div style={{ width: 220, height: 220, display: 'grid', placeItems: 'center', color: '#555' }}>
+            <div style={{ width: 210, height: 210, display: 'grid', placeItems: 'center', color: '#555' }}>
               Gerando QR Code...
             </div>
           )}
@@ -140,39 +148,60 @@ export function QrPairModal({
           <div className="notice-box" style={{ marginTop: 12, textAlign: 'left', fontSize: 12 }}>
             <Wifi size={15} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 2 }} />
             <span>
-              <strong>Dica de navegador:</strong> em endereços <code>http://</code> locais, iOS e Android podem bloquear o microfone real (eles exigem <code>https://</code>). O pareamento funciona normalmente e o celular já traz um modo de voz simulada para teste! Para microfone real no celular, publique em HTTPS ou use um túnel (ex.: Cloudflare Tunnel).
+              Em <code>http://</code> local, navegadores móveis podem bloquear o microfone real. Use o link <strong>HTTPS</strong> do Render para liberar o microfone em todos os celulares!
             </span>
           </div>
         )}
 
         <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border)', textAlign: 'left' }}>
           <div className="row-between" style={{ marginBottom: 8 }}>
-            <strong style={{ fontSize: 12.5, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+            <strong style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
               Celulares conectados ({phones.length})
             </strong>
+            {phones.length > 1 && (
+              <button
+                type="button"
+                className="btn-link"
+                style={{ fontSize: 11.5 }}
+                onClick={() => onSetAllPhones(!allActive)}
+              >
+                {allActive ? 'Desativar todos' : 'Ativar todos'}
+              </button>
+            )}
           </div>
 
           {phones.length === 0 ? (
-            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-subtle)' }}>
-              Aguardando conexão do primeiro telefone...
-            </p>
+            <div className="empty-state" style={{ padding: '16px 8px' }}>
+              <Smartphone size={22} />
+              <p style={{ margin: 0, fontSize: 12.5 }}>
+                Aguardando conexão do primeiro telefone...
+              </p>
+            </div>
           ) : (
             <div className="section-stack" style={{ gap: 6 }}>
               {phones.map((p) => {
-                const active = p.id === activePhoneId;
+                const active = activePhoneIds.includes(p.id);
+                const col = getPhoneColor(p.id);
                 return (
                   <button
                     key={p.id}
                     type="button"
                     className={`phone-row${active ? ' active' : ''}`}
-                    onClick={() => onSelectPhone(p.id)}
+                    style={active ? { borderColor: col } : undefined}
+                    onClick={() => onTogglePhone(p.id)}
                   >
                     <span className="row" style={{ gap: 8, minWidth: 0 }}>
-                      <span className="live-dot" />
+                      <span
+                        className="phone-color-dot"
+                        style={{ background: active ? col : 'var(--text-subtle)' }}
+                      />
                       <strong className="truncate" style={{ fontSize: 13 }}>{p.name}</strong>
                     </span>
-                    <span className={`badge${active ? ' badge-primary' : ''}`}>
-                      {active ? 'Ativo no palco' : 'Usar este'}
+                    <span
+                      className="badge"
+                      style={active ? { color: col, borderColor: col } : undefined}
+                    >
+                      {active ? 'No palco' : 'Ativar'}
                     </span>
                   </button>
                 );

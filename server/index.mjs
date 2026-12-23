@@ -212,7 +212,7 @@ if (fs.existsSync(distDir)) {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-// rooms: Map<roomCode, { hosts: Set<WebSocket>, phones: Map<deviceId, { ws, name, connectedAt }>, activePhoneId: string | null, session: { active: boolean, songTitle: string } }>
+// rooms: Map<roomCode, { hosts: Set<WebSocket>, phones: Map<deviceId, { ws, name, connectedAt }>, activePhoneIds: Set<string>, session: { active: boolean, songTitle: string } }>
 const rooms = new Map();
 
 function getRoom(code) {
@@ -223,7 +223,7 @@ function getRoom(code) {
       code: clean,
       hosts: new Set(),
       phones: new Map(),
-      activePhoneId: null,
+      activePhoneIds: new Set(),
       session: { active: false, songTitle: '' },
     });
   }
@@ -236,18 +236,24 @@ function sendJson(ws, payload) {
   }
 }
 
-function broadcastPhones(room) {
-  const list = Array.from(room.phones.entries()).map(([id, info]) => ({
+function serializePhones(room) {
+  return Array.from(room.phones.entries()).map(([id, info]) => ({
     id,
     name: info.name,
     connectedAt: info.connectedAt,
-    isActive: room.activePhoneId === id,
+    isActive: room.activePhoneIds.has(id),
   }));
+}
+
+function broadcastPhones(room) {
+  const list = serializePhones(room);
+  const activePhoneIds = Array.from(room.activePhoneIds);
 
   const payload = {
     type: 'phones_update',
     room: room.code,
-    activePhoneId: room.activePhoneId,
+    activePhoneIds,
+    activePhoneId: activePhoneIds[0] || null,
     phones: list,
   };
 
@@ -256,7 +262,8 @@ function broadcastPhones(room) {
     sendJson(info.ws, {
       type: 'phone_status',
       room: room.code,
-      isActive: room.activePhoneId === id,
+      isActive: room.activePhoneIds.has(id),
+      totalActive: room.activePhoneIds.size,
       session: room.session,
     });
   }
@@ -287,16 +294,13 @@ wss.on('connection', (ws) => {
       role = 'host';
       currentRoom = room;
       room.hosts.add(ws);
+      const activePhoneIds = Array.from(room.activePhoneIds);
       sendJson(ws, {
         type: 'phones_update',
         room: room.code,
-        activePhoneId: room.activePhoneId,
-        phones: Array.from(room.phones.entries()).map(([id, info]) => ({
-          id,
-          name: info.name,
-          connectedAt: info.connectedAt,
-          isActive: room.activePhoneId === id,
-        })),
+        activePhoneIds,
+        activePhoneId: activePhoneIds[0] || null,
+        phones: serializePhones(room),
       });
       return;
     }
@@ -314,9 +318,8 @@ wss.on('connection', (ws) => {
         name,
         connectedAt: Date.now(),
       });
-      if (!room.activePhoneId || !room.phones.has(room.activePhoneId)) {
-        room.activePhoneId = deviceId;
-      }
+      // Ativa automaticamente todo celular que entra (suporte a dueto/grupo!)
+      room.activePhoneIds.add(deviceId);
       broadcastPhones(room);
       return;
     }
@@ -332,9 +335,37 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'toggle_phone' && role === 'host') {
+      const target = msg.deviceId ? String(msg.deviceId) : null;
+      if (target && currentRoom.phones.has(target)) {
+        const shouldEnable =
+          typeof msg.active === 'boolean'
+            ? msg.active
+            : !currentRoom.activePhoneIds.has(target);
+        if (shouldEnable) currentRoom.activePhoneIds.add(target);
+        else currentRoom.activePhoneIds.delete(target);
+        broadcastPhones(currentRoom);
+      }
+      return;
+    }
+
     if (msg.type === 'select_phone' && role === 'host') {
       const target = msg.deviceId ? String(msg.deviceId) : null;
-      currentRoom.activePhoneId = target && currentRoom.phones.has(target) ? target : null;
+      if (target && currentRoom.phones.has(target)) {
+        currentRoom.activePhoneIds.add(target);
+        broadcastPhones(currentRoom);
+      }
+      return;
+    }
+
+    if (msg.type === 'set_all_phones' && role === 'host') {
+      const enableAll = Boolean(msg.active);
+      currentRoom.activePhoneIds.clear();
+      if (enableAll) {
+        for (const id of currentRoom.phones.keys()) {
+          currentRoom.activePhoneIds.add(id);
+        }
+      }
       broadcastPhones(currentRoom);
       return;
     }
@@ -348,7 +379,8 @@ wss.on('connection', (ws) => {
         sendJson(info.ws, {
           type: 'phone_status',
           room: currentRoom.code,
-          isActive: currentRoom.activePhoneId === id,
+          isActive: currentRoom.activePhoneIds.has(id),
+          totalActive: currentRoom.activePhoneIds.size,
           session: currentRoom.session,
         });
       }
@@ -356,9 +388,11 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'voice_frame' && role === 'phone' && deviceId) {
+      const info = currentRoom.phones.get(deviceId);
       const payload = {
         type: 'voice_frame',
         deviceId,
+        deviceName: info?.name || 'Celular',
         freq: Number(msg.freq) || -1,
         midi: Number(msg.midi) || 0,
         cents: Number(msg.cents) || 0,
@@ -380,10 +414,7 @@ wss.on('connection', (ws) => {
       const entry = currentRoom.phones.get(deviceId);
       if (entry && entry.ws === ws) {
         currentRoom.phones.delete(deviceId);
-        if (currentRoom.activePhoneId === deviceId) {
-          const next = currentRoom.phones.keys().next().value || null;
-          currentRoom.activePhoneId = next;
-        }
+        currentRoom.activePhoneIds.delete(deviceId);
         broadcastPhones(currentRoom);
       }
     }

@@ -22,6 +22,7 @@ export interface ConnectedPhone {
   name: string;
   connectedAt: number;
   isActive: boolean;
+  color?: string;
 }
 
 export interface VoiceFrame {
@@ -35,9 +36,9 @@ export interface VoiceFrame {
 }
 
 export interface VoiceScoreBreakdown {
-  pitch: number;    // 0-100 (50% peso)
-  sustain: number;  // 0-100 (25% peso)
-  dynamics: number; // 0-100 (25% peso)
+  pitch: number;    // 0-100 (60% peso)
+  sustain: number;  // 0-100 (22% peso)
+  dynamics: number; // 0-100 (18% peso)
   total: number;    // 0-100
   voicedSeconds: number;
   usedSimulator: boolean;
@@ -53,6 +54,7 @@ export interface PerformanceRecord {
   tierLabel: string;
   breakdown: VoiceScoreBreakdown;
   micLabel: string;
+  color?: string;
   createdAt: number;
 }
 

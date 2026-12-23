@@ -40,8 +40,10 @@ interface StageSidebarProps {
   micMode: MicSourceMode;
   onChangeMicMode: (mode: MicSourceMode) => void;
   phones: ConnectedPhone[];
-  activePhoneId: string | null;
-  onSelectPhone: (id: string) => void;
+  activePhoneIds: string[];
+  phoneLevels: Record<string, number>;
+  getPhoneColor: (deviceId: string) => string;
+  onTogglePhone: (deviceId: string) => void;
   onOpenQr: () => void;
   liveLevelPct: number;
 
@@ -65,8 +67,10 @@ export function StageSidebar({
   micMode,
   onChangeMicMode,
   phones,
-  activePhoneId,
-  onSelectPhone,
+  activePhoneIds,
+  phoneLevels,
+  getPhoneColor,
+  onTogglePhone,
   onOpenQr,
   liveLevelPct,
   history,
@@ -96,47 +100,46 @@ export function StageSidebar({
       )}
 
       <aside className={`stage-sidebar${openMobile ? ' open' : ''}`} aria-label="Menu lateral">
-        {/* Brand row */}
-        <div className="sidebar-brand">
-          <div className="row" style={{ gap: 10, minWidth: 0 }}>
-            <div className="brand-icon" style={{ width: 44, height: 44, borderRadius: 12 }}>
-              <img src="/icon-192.png" alt="Karaoke Facil" />
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <strong style={{ fontSize: 15.5, fontWeight: 800, display: 'block', lineHeight: 1.15 }}>
-                Karaoke Facil
-              </strong>
-              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Karaokê por Voz</span>
-            </div>
+        {/* Brand row with new monkeys & Karaokê Facil logo */}
+        <div className="sidebar-brand-stack">
+          <div className="sidebar-logo-wrap">
+            <img src="/logo-wide.png" alt="Karaokê Facil" />
           </div>
-
-          <div className="row" style={{ gap: 4 }}>
-            <button
-              type="button"
-              className="btn btn-icon btn-ghost btn-sm"
-              onClick={onToggleSound}
-              title={soundEnabled ? 'Silenciar efeitos' : 'Ativar efeitos'}
-              aria-label="Alternar som"
-            >
-              {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon btn-ghost btn-sm"
-              onClick={onToggleTheme}
-              title="Alternar tema"
-              aria-label="Alternar tema"
-            >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-            <button
-              type="button"
-              className="btn btn-icon btn-ghost btn-sm show-mobile-only"
-              onClick={onCloseMobile}
-              aria-label="Fechar menu"
-            >
-              <X size={16} />
-            </button>
+          <div className="row-between" style={{ width: '100%' }}>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600 }}>
+              Avaliação 100% por voz
+            </span>
+            <div className="row" style={{ gap: 4 }}>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost btn-sm"
+                style={{ width: 30, height: 30 }}
+                onClick={onToggleSound}
+                title={soundEnabled ? 'Silenciar efeitos' : 'Ativar efeitos'}
+                aria-label="Alternar som"
+              >
+                {soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost btn-sm"
+                style={{ width: 30, height: 30 }}
+                onClick={onToggleTheme}
+                title="Alternar tema"
+                aria-label="Alternar tema"
+              >
+                {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost btn-sm show-mobile-only"
+                style={{ width: 30, height: 30 }}
+                onClick={onCloseMobile}
+                aria-label="Fechar menu"
+              >
+                <X size={15} />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -208,20 +211,24 @@ export function StageSidebar({
           </div>
         </section>
 
-        {/* Microphone Source + QR Pair */}
+        {/* Microphone Source + Multi-Phone QR Pair */}
         <section className="sidebar-section">
           <div className="row-between" style={{ marginBottom: 8 }}>
             <span className="sidebar-label">
               <Mic size={12} /> Microfone
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {liveLevelPct}%
+              {micMode === 'phone' && activePhoneIds.length > 1
+                ? `${activePhoneIds.length} ativos`
+                : `${liveLevelPct}%`}
             </span>
           </div>
 
-          <div className="meter-track" style={{ height: 6, marginBottom: 10 }}>
-            <div className="meter-fill" style={{ width: `${liveLevelPct}%` }} />
-          </div>
+          {!(micMode === 'phone' && phones.length > 0) && (
+            <div className="meter-track" style={{ height: 6, marginBottom: 10 }}>
+              <div className="meter-fill" style={{ width: `${liveLevelPct}%` }} />
+            </div>
+          )}
 
           <div className="mic-source-grid">
             <button
@@ -230,7 +237,7 @@ export function StageSidebar({
               onClick={() => onChangeMicMode('phone')}
             >
               <Smartphone size={14} />
-              <span>Celular</span>
+              <span>Celular{phones.length > 0 ? ` (${phones.length})` : ''}</span>
             </button>
             <button
               type="button"
@@ -257,33 +264,55 @@ export function StageSidebar({
             onClick={onOpenQr}
           >
             <QrCode size={15} />
-            Conectar celular (QR Code)
+            Conectar celulares (QR Code)
           </button>
 
           {phones.length > 0 && (
-            <div className="section-stack" style={{ gap: 5, marginTop: 8 }}>
+            <div className="section-stack" style={{ gap: 6, marginTop: 10 }}>
               {phones.map((p) => {
-                const selected = micMode === 'phone' && activePhoneId === p.id;
+                const selected = micMode === 'phone' && activePhoneIds.includes(p.id);
+                const col = getPhoneColor(p.id);
+                const vol = phoneLevels[p.id] ?? 0;
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    className={`phone-row compact${selected ? ' active' : ''}`}
+                    className={`phone-row compact multi${selected ? ' active' : ''}`}
+                    style={selected ? { borderColor: col } : undefined}
                     onClick={() => {
-                      onSelectPhone(p.id);
-                      onChangeMicMode('phone');
+                      if (micMode !== 'phone') onChangeMicMode('phone');
+                      onTogglePhone(p.id);
                     }}
+                    title={selected ? 'Clique para tirar do palco' : 'Clique para ativar no palco'}
                   >
-                    <span className="row" style={{ gap: 6, minWidth: 0 }}>
-                      <span className="live-dot" />
-                      <span className="truncate" style={{ fontSize: 12, fontWeight: 600 }}>
-                        {p.name}
+                    <div className="row-between" style={{ width: '100%', gap: 6 }}>
+                      <span className="row" style={{ gap: 6, minWidth: 0 }}>
+                        <span
+                          className="phone-color-dot"
+                          style={{ background: selected ? col : 'var(--text-subtle)' }}
+                        />
+                        <span className="truncate" style={{ fontSize: 12, fontWeight: 600 }}>
+                          {p.name}
+                        </span>
                       </span>
-                    </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 800,
+                          color: selected ? col : 'var(--text-subtle)',
+                        }}
+                      >
+                        {selected ? `${vol}%` : 'OFF'}
+                      </span>
+                    </div>
                     {selected && (
-                      <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--primary)' }}>
-                        NO AR
-                      </span>
+                      <div className="meter-track" style={{ height: 4, width: '100%', marginTop: 5 }}>
+                        <div
+                          className="meter-fill"
+                          style={{ width: `${vol}%`, background: col }}
+                        />
+                      </div>
                     )}
                   </button>
                 );

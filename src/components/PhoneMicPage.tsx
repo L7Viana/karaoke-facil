@@ -31,6 +31,7 @@ export function PhoneMicPage() {
   });
   const [connected, setConnected] = useState(false);
   const [isActiveOnStage, setIsActiveOnStage] = useState(false);
+  const [totalActive, setTotalActive] = useState(1);
   const [sessionSong, setSessionSong] = useState('');
   const [sessionScoring, setSessionScoring] = useState(false);
 
@@ -92,10 +93,12 @@ export function PhoneMicPage() {
           const msg = JSON.parse(String(ev.data)) as {
             type: string;
             isActive?: boolean;
+            totalActive?: number;
             session?: { active?: boolean; songTitle?: string };
           };
           if (msg.type === 'phone_status') {
             setIsActiveOnStage(Boolean(msg.isActive));
+            setTotalActive(Math.max(1, Number(msg.totalActive) || 1));
             setSessionSong(msg.session?.songTitle || '');
             setSessionScoring(Boolean(msg.session?.active));
           }
@@ -262,17 +265,19 @@ export function PhoneMicPage() {
   return (
     <div className="phone-page">
       <div className="phone-card">
-        <div className="row-between" style={{ marginBottom: 18 }}>
-          <div className="row" style={{ gap: 10 }}>
-            <div className="brand-icon" style={{ width: 34, height: 34, borderRadius: 10 }}>
-              <img src="/icon-192.png" alt="" />
-            </div>
-            <div>
-              <h1 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>Microfone sem fio</h1>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                Sala {room}
-              </span>
-            </div>
+        <div style={{ textAlign: 'center', marginBottom: 12 }}>
+          <img
+            src="/logo-wide.png"
+            alt="Karaokê Facil"
+            style={{ width: '100%', maxWidth: 210, height: 'auto', display: 'inline-block', borderRadius: 10, background: '#000' }}
+          />
+        </div>
+        <div className="row-between" style={{ marginBottom: 16 }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Microfone sem fio</h1>
+            <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Sala {room}
+            </span>
           </div>
           <span className={`badge${connected ? ' badge-success' : ' badge-coral'}`}>
             <span className={connected ? 'live-dot' : 'offline-dot'} />
@@ -281,7 +286,7 @@ export function PhoneMicPage() {
         </div>
 
         <div className="field" style={{ marginBottom: 16 }}>
-          <label className="label" htmlFor="ph-name">Nome deste telefone</label>
+          <label className="label" htmlFor="ph-name">Nome deste telefone (ou cantor)</label>
           <input
             id="ph-name"
             type="text"
@@ -299,9 +304,13 @@ export function PhoneMicPage() {
             <strong>
               {isActiveOnStage
                 ? sessionScoring
-                  ? 'NO AR — Avaliando sua voz!'
-                  : 'Conectado ao palco!'
-                : 'Em espera (selecione no painel)'}
+                  ? totalActive > 1
+                    ? `NO AR (${totalActive} celulares juntos!)`
+                    : 'NO AR — Avaliando sua voz!'
+                  : totalActive > 1
+                    ? `Conectado (${totalActive} celulares no palco)`
+                    : 'Conectado ao palco!'
+                : 'Em espera (ative no painel)'}
             </strong>
           </div>
           {sessionSong && (
