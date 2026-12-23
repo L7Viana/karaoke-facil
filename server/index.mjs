@@ -404,6 +404,25 @@ wss.on('connection', (ws) => {
       for (const host of currentRoom.hosts) sendJson(host, payload);
       return;
     }
+
+    if (msg.type === 'play_song' && role === 'phone' && deviceId) {
+      const info = currentRoom.phones.get(deviceId);
+      const vid = msg.video || {};
+      const videoId = String(vid.id || '').trim();
+      if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return;
+      const payload = {
+        type: 'play_song',
+        deviceId,
+        deviceName: info?.name || 'Celular',
+        video: {
+          id: videoId,
+          title: String(vid.title || 'Música de Karaokê').slice(0, 140),
+          channel: String(vid.channel || 'YouTube').slice(0, 80),
+        },
+      };
+      for (const host of currentRoom.hosts) sendJson(host, payload);
+      return;
+    }
   });
 
   ws.on('close', () => {

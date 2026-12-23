@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, Mic, MicOff, Radio, Smartphone } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  Mic,
+  MicOff,
+  Play,
+  Radio,
+  Search,
+  Smartphone,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { CLASSIC_KARAOKE_SONGS } from '../data/presets';
+import type { YouTubeSearchResult } from '../types';
 import { autoCorrelate, freqToNoteInfo, getAudioContext } from '../utils/audio';
+import { extractYouTubeId, getYouTubeThumbnail } from '../utils/youtube';
 
 const DEVICE_ID_KEY = 'nota100_phone_device_id';
 const DEVICE_NAME_KEY = 'nota100_phone_device_name';
@@ -35,10 +49,18 @@ export function PhoneMicPage() {
   const [sessionSong, setSessionSong] = useState('');
   const [sessionScoring, setSessionScoring] = useState(false);
 
+  const [view, setView] = useState<'mic' | 'search'>('mic');
   const [micMode, setMicMode] = useState<'off' | 'real' | 'sim'>('off');
   const [liveNote, setLiveNote] = useState('—');
   const [levelPct, setLevelPct] = useState(0);
   const [warning, setWarning] = useState<string | null>(null);
+
+  // Song search state (controle remoto karaokê)
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [results, setResults] = useState<YouTubeSearchResult[]>([]);
+  const [sentNotice, setSentNotice] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const rafRef = useRef<number>(0);
@@ -48,6 +70,13 @@ export function PhoneMicPage() {
   const simPhaseRef = useRef(0);
   const lastSendRef = useRef(0);
   const modeRef = useRef<'off' | 'real' | 'sim'>('off');
+  const sentTimerRef = useRef<number | null>(null);
+
+  const showSent = (title: string) => {
+    setSentNotice(title);
+    if (sentTimerRef.current) window.clearTimeout(sentTimerRef.current);
+    sentTimerRef.current = window.setTimeout(() => setSentNotice(null), 2600);
+  };
 
   const sendFrame = useCallback(
     (payload: {
@@ -65,6 +94,24 @@ export function PhoneMicPage() {
     },
     [room, deviceId],
   );
+
+  const sendPlaySong = (video: { id: string; title: string; channel?: string }) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setSearchError('Sem conexão com o palco. Aguarde reconectar e tente novamente.');
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        type: 'play_song',
+        room,
+        deviceId,
+        video,
+      }),
+    );
+    showSent(video.title);
+    setView('mic');
+  };
 
   // Connect WebSocket with auto-reconnect
   useEffect(() => {
@@ -109,20 +156,17 @@ export function PhoneMicPage() {
 
       ws.onclose = () => {
         setConnected(false);
-        if (!closedByUser) {
-          retryTimer = window.setTimeout(connect, 1800);
-        }
+        if (!closedByUser) retryTimer = window.setTimeout(connect, 1800);
       };
 
-      ws.onerror = () => {
-        ws.close();
-      };
+      ws.onerror = () => ws.close();
     };
 
     connect();
     return () => {
       closedByUser = true;
       window.clearTimeout(retryTimer);
+      if (sentTimerRef.current) window.clearTimeout(sentTimerRef.current);
       wsRef.current?.close();
     };
   }, [room, deviceId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -226,7 +270,7 @@ export function PhoneMicPage() {
     setWarning(null);
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setWarning(
-        'O navegador bloqueou o microfone porque esta página não está em HTTPS. Use "Enviar voz simulada" para testar a conexão agora, ou abra via HTTPS.',
+        'O navegador bloqueou o microfone porque esta página não está em HTTPS. Use "Enviar voz simulada" para testar ou abra pelo link HTTPS.',
       );
       return;
     }
@@ -255,6 +299,43 @@ export function PhoneMicPage() {
     setMicMode('sim');
   };
 
+  const runSearch = async (overrideQuery?: string) => {
+    const raw = (overrideQuery ?? query).trim();
+    if (!raw) return;
+
+    const directId = extractYouTubeId(raw);
+    if (directId) {
+      sendPlaySong({ id: directId, title: 'Música do YouTube', channel: 'Link direto' });
+      setQuery('');
+      return;
+    }
+
+    const finalQuery = /karaok[eê]/i.test(raw) ? raw : `${raw} karaoke`;
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(finalQuery)}`);
+      const data = (await res.json()) as {
+        results?: YouTubeSearchResult[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setResults([]);
+        setSearchError(data.error || 'Erro ao buscar no YouTube.');
+        return;
+      }
+      setResults(data.results ?? []);
+      if ((data.results ?? []).length === 0) {
+        setSearchError('Nenhuma versão de karaokê encontrada. Tente incluir o artista.');
+      }
+    } catch {
+      setResults([]);
+      setSearchError('Sem conexão com o servidor de busca.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
   useEffect(() => {
     return () => {
       cancelAnimationFrame(rafRef.current);
@@ -265,17 +346,25 @@ export function PhoneMicPage() {
   return (
     <div className="phone-page">
       <div className="phone-card">
-        <div style={{ textAlign: 'center', marginBottom: 12 }}>
+        <div style={{ textAlign: 'center', marginBottom: 10 }}>
           <img
             src="/logo-wide.png"
             alt="Karaokê Facil"
-            style={{ width: '100%', maxWidth: 210, height: 'auto', display: 'inline-block', borderRadius: 10, background: '#000' }}
+            style={{
+              width: '100%',
+              maxWidth: 196,
+              height: 'auto',
+              display: 'inline-block',
+              borderRadius: 10,
+              background: '#000',
+            }}
           />
         </div>
-        <div className="row-between" style={{ marginBottom: 16 }}>
+
+        <div className="row-between" style={{ marginBottom: 12 }}>
           <div>
-            <h1 style={{ margin: 0, fontSize: 15.5, fontWeight: 800 }}>Microfone sem fio</h1>
-            <span className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            <h1 style={{ margin: 0, fontSize: 15, fontWeight: 800 }}>Microfone &amp; Controle</h1>
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
               Sala {room}
             </span>
           </div>
@@ -285,90 +374,219 @@ export function PhoneMicPage() {
           </span>
         </div>
 
-        <div className="field" style={{ marginBottom: 16 }}>
-          <label className="label" htmlFor="ph-name">Nome deste telefone (ou cantor)</label>
-          <input
-            id="ph-name"
-            type="text"
-            className="input"
-            value={deviceName}
-            maxLength={32}
-            onChange={(e) => handleRename(e.target.value)}
-            placeholder="Ex.: iPhone da Ana"
-          />
-        </div>
-
-        <div className={`phone-stage-banner${isActiveOnStage ? ' on-air' : ''}`}>
-          <div className="row" style={{ gap: 7, justifyContent: 'center' }}>
-            {isActiveOnStage ? <Radio size={15} /> : <Smartphone size={15} />}
-            <strong>
-              {isActiveOnStage
-                ? sessionScoring
-                  ? totalActive > 1
-                    ? `NO AR (${totalActive} celulares juntos!)`
-                    : 'NO AR — Avaliando sua voz!'
-                  : totalActive > 1
-                    ? `Conectado (${totalActive} celulares no palco)`
-                    : 'Conectado ao palco!'
-                : 'Em espera (ative no painel)'}
-            </strong>
-          </div>
-          {sessionSong && (
-            <p style={{ margin: '4px 0 0', fontSize: 12.5, opacity: 0.9 }} className="truncate">
-              {sessionSong}
-            </p>
-          )}
-        </div>
-
-        <div className="phone-mic-center">
-          <div
-            className={`phone-mic-ring${micMode !== 'off' ? ' active' : ''}`}
-            style={{
-              boxShadow:
-                micMode !== 'off'
-                  ? `0 0 0 ${6 + Math.round(levelPct * 0.2)}px rgba(245, 158, 11, 0.18)`
-                  : undefined,
-            }}
+        {/* Tabs: Microfone | Buscar música */}
+        <div className="segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr', marginBottom: 14 }}>
+          <button
+            type="button"
+            className={`seg-btn row${view === 'mic' ? ' active' : ''}`}
+            style={{ justifyContent: 'center', gap: 6 }}
+            onClick={() => setView('mic')}
           >
-            {micMode === 'off' ? (
-              <button type="button" className="phone-mic-btn" onClick={startRealMic}>
-                <Mic size={36} />
-                <span>Ligar mic</span>
-              </button>
-            ) : (
-              <button type="button" className="phone-mic-btn active" onClick={stopMic}>
-                <MicOff size={34} />
-                <span>Parar</span>
-              </button>
-            )}
-          </div>
-
-          <div className="row" style={{ gap: 10, justifyContent: 'center', marginTop: 18 }}>
-            <span className="badge mono">Nota: {liveNote}</span>
-            <span className="badge mono">Volume: {levelPct}%</span>
-          </div>
-
-          {micMode === 'off' && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              style={{ marginTop: 14 }}
-              onClick={startSim}
-            >
-              Enviar voz simulada (teste)
-            </button>
-          )}
-          {micMode === 'sim' && (
-            <span className="badge badge-primary" style={{ marginTop: 12 }}>
-              Enviando voz simulada para o palco
-            </span>
-          )}
+            <Mic size={14} /> Microfone
+            {micMode !== 'off' && <span className="live-dot" style={{ width: 6, height: 6 }} />}
+          </button>
+          <button
+            type="button"
+            className={`seg-btn row${view === 'search' ? ' active' : ''}`}
+            style={{ justifyContent: 'center', gap: 6 }}
+            onClick={() => setView('search')}
+          >
+            <Search size={14} /> Buscar música
+          </button>
         </div>
 
-        {warning && (
-          <div className="notice-box" style={{ marginTop: 16 }}>
-            <AlertCircle size={16} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 2 }} />
-            <span>{warning}</span>
+        {sentNotice && (
+          <div className="notice-box" style={{ marginBottom: 12, background: 'var(--success-soft)', borderColor: 'var(--success)' }}>
+            <Check size={15} style={{ color: 'var(--success)', flexShrink: 0, marginTop: 2 }} />
+            <span className="truncate">
+              <strong>Enviado para o palco:</strong> {sentNotice}
+            </span>
+          </div>
+        )}
+
+        {view === 'mic' ? (
+          <>
+            <div className="field" style={{ marginBottom: 14 }}>
+              <label className="label" htmlFor="ph-name">Nome deste telefone (ou cantor)</label>
+              <input
+                id="ph-name"
+                type="text"
+                className="input"
+                value={deviceName}
+                maxLength={32}
+                onChange={(e) => handleRename(e.target.value)}
+                placeholder="Ex.: iPhone da Ana"
+              />
+            </div>
+
+            <div className={`phone-stage-banner${isActiveOnStage ? ' on-air' : ''}`}>
+              <div className="row" style={{ gap: 7, justifyContent: 'center' }}>
+                {isActiveOnStage ? <Radio size={15} /> : <Smartphone size={15} />}
+                <strong>
+                  {isActiveOnStage
+                    ? sessionScoring
+                      ? totalActive > 1
+                        ? `NO AR (${totalActive} celulares juntos!)`
+                        : 'NO AR — Avaliando sua voz!'
+                      : totalActive > 1
+                        ? `Conectado (${totalActive} celulares no palco)`
+                        : 'Conectado ao palco!'
+                    : 'Em espera (ative no painel)'}
+                </strong>
+              </div>
+              {sessionSong && (
+                <p style={{ margin: '4px 0 0', fontSize: 12.5, opacity: 0.9 }} className="truncate">
+                  {sessionSong}
+                </p>
+              )}
+            </div>
+
+            <div className="phone-mic-center">
+              <div
+                className={`phone-mic-ring${micMode !== 'off' ? ' active' : ''}`}
+                style={{
+                  boxShadow:
+                    micMode !== 'off'
+                      ? `0 0 0 ${6 + Math.round(levelPct * 0.2)}px rgba(245, 158, 11, 0.18)`
+                      : undefined,
+                }}
+              >
+                {micMode === 'off' ? (
+                  <button type="button" className="phone-mic-btn" onClick={startRealMic}>
+                    <Mic size={36} />
+                    <span>Ligar mic</span>
+                  </button>
+                ) : (
+                  <button type="button" className="phone-mic-btn active" onClick={stopMic}>
+                    <MicOff size={34} />
+                    <span>Parar</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="row" style={{ gap: 10, justifyContent: 'center', marginTop: 16 }}>
+                <span className="badge mono">Nota: {liveNote}</span>
+                <span className="badge mono">Volume: {levelPct}%</span>
+              </div>
+
+              {micMode === 'off' && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginTop: 12 }}
+                  onClick={startSim}
+                >
+                  Enviar voz simulada (teste)
+                </button>
+              )}
+              {micMode === 'sim' && (
+                <span className="badge badge-primary" style={{ marginTop: 12 }}>
+                  Enviando voz simulada para o palco
+                </span>
+              )}
+            </div>
+
+            {warning && (
+              <div className="notice-box" style={{ marginTop: 14 }}>
+                <AlertCircle size={16} style={{ color: 'var(--primary)', flexShrink: 0, marginTop: 2 }} />
+                <span>{warning}</span>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="section-stack" style={{ gap: 12 }}>
+            <form
+              className="search-bar"
+              style={{ padding: '4px 5px 4px 10px' }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                runSearch();
+              }}
+            >
+              <Search size={15} style={{ color: 'var(--text-subtle)', flexShrink: 0 }} />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Digite a música (só karaokê)..."
+                aria-label="Buscar versão de karaokê"
+                style={{ fontSize: 13.5 }}
+              />
+              {query && (
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost btn-sm"
+                  style={{ width: 26, height: 26 }}
+                  onClick={() => {
+                    setQuery('');
+                    setResults([]);
+                    setSearchError(null);
+                  }}
+                  aria-label="Limpar busca"
+                >
+                  <X size={13} />
+                </button>
+              )}
+              <button type="submit" className="btn btn-primary btn-sm" disabled={searching}>
+                {searching ? '...' : 'Ir'}
+              </button>
+            </form>
+
+            {searchError && (
+              <p style={{ margin: 0, fontSize: 12.5, color: 'var(--coral)' }}>{searchError}</p>
+            )}
+
+            {results.length === 0 && !searching ? (
+              <div style={{ paddingTop: 2 }}>
+                <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--text-muted)' }}>
+                  Sugestões rápidas (toque para buscar a versão karaokê e enviar pro palco):
+                </p>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  {CLASSIC_KARAOKE_SONGS.slice(0, 6).map((s) => (
+                    <button
+                      key={`${s.title}-${s.artist}`}
+                      type="button"
+                      className="singer-btn"
+                      onClick={() => {
+                        const q = `${s.title} ${s.artist}`;
+                        setQuery(q);
+                        runSearch(q);
+                      }}
+                    >
+                      <Sparkles size={11} style={{ color: 'var(--primary)' }} />
+                      {s.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="phone-yt-list">
+                {results.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className="phone-yt-item"
+                    onClick={() => sendPlaySong({ id: v.id, title: v.title, channel: v.channel })}
+                  >
+                    <div className="phone-yt-thumb">
+                      <img src={v.thumbnail || getYouTubeThumbnail(v.id)} alt="" loading="lazy" />
+                      {v.duration && <span className="yt-duration mono" style={{ fontSize: 10 }}>{v.duration}</span>}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+                      <strong className="yt-title" style={{ fontSize: 12.5 }}>{v.title}</strong>
+                      <span className="yt-channel truncate" style={{ display: 'block' }}>{v.channel}</span>
+                    </div>
+                    <span className="phone-yt-play" aria-hidden="true">
+                      <Play size={14} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <p style={{ margin: 0, fontSize: 11.5, color: 'var(--text-subtle)', textAlign: 'center' }}>
+              A busca retorna somente versões de karaokê. Ao tocar em uma música, ela já começa no palco!
+            </p>
           </div>
         )}
       </div>

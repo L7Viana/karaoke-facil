@@ -137,6 +137,7 @@ function MainKaraokeStage() {
   const rafRef = useRef<number>(0);
   const simPhaseRef = useRef(0);
   const finishLockRef = useRef(false);
+  const selectVideoRef = useRef<(id: string, title: string, channel?: string) => void>(() => {});
 
   const getPhoneColor = useCallback(
     (deviceId: string): string => phoneColors[deviceId] ?? PHONE_COLORS[0],
@@ -401,6 +402,8 @@ function MainKaraokeStage() {
             voiced?: boolean;
             simulated?: boolean;
             ts?: number;
+            deviceName?: string;
+            video?: { id: string; title: string; channel?: string };
           };
 
           if (msg.type === 'phones_update') {
@@ -435,6 +438,9 @@ function MainKaraokeStage() {
                 ts: msg.ts ?? Date.now(),
               });
             }
+          } else if (msg.type === 'play_song' && msg.video?.id) {
+            selectVideoRef.current(msg.video.id, msg.video.title, msg.video.channel);
+            notify(`${msg.deviceName || 'Celular'} colocou: ${msg.video.title}`);
           }
         } catch {
           // ignore bad json
@@ -705,6 +711,10 @@ function MainKaraokeStage() {
     },
     [resetScoringBuffers],
   );
+
+  useEffect(() => {
+    selectVideoRef.current = selectVideo;
+  }, [selectVideo]);
 
   // Karaoke-only YouTube Search
   const runSearch = useCallback(
