@@ -36,9 +36,9 @@ export interface VoiceFrame {
 }
 
 export interface VoiceScoreBreakdown {
-  pitch: number;    // 0-100 (60% peso)
-  sustain: number;  // 0-100 (22% peso)
-  dynamics: number; // 0-100 (18% peso)
+  pitch: number;    // 0-100 (30% peso)
+  sustain: number;  // 0-100 (50% peso)
+  dynamics: number; // 0-100 (20% peso)
   total: number;    // 0-100
   voicedSeconds: number;
   usedSimulator: boolean;

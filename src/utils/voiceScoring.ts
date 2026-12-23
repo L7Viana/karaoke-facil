@@ -27,13 +27,13 @@ function smoothGlitches(voiced: VoiceFrame[]): VoiceFrame[] {
 
 /**
  * Avaliação vocal equilibrada (meio-termo entre divertido e criterioso):
- * - Afinação (50%): desvio médio em cents, taxa de acerto (≤18 / ≤30 cents), com filtro de ruído
- *   e tolerância natural ao vibrato.
- * - Sustentação & Controle (25%): presença vocal nas frases (considerando intros/solos instrumentais),
+ * - Sustentação & Controle (50%): presença vocal nas frases (considerando intros/solos instrumentais),
  *   fluidez melódica e firmeza de tom.
- * - Projeção & Expressividade (25%): volume vocal firme (sem sussurro nem grito estourado) e
+ * - Afinação (30%): desvio médio em cents, taxa de acerto (≤15 / ≤24 cents), com filtro de ruído
+ *   e tolerância natural ao vibrato.
+ * - Projeção & Expressividade (20%): volume vocal firme (sem sussurro nem grito estourado) e
  *   variação expressiva ao longo da música.
- * - Participação mínima: 10s cantados já liberam 100% da nota (evita nota alta cantando só 2s).
+ * - Participação mínima: 12s cantados já liberam 100% da nota (evita nota alta cantando só 2s).
  */
 export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
   if (frames.length === 0) {
@@ -171,7 +171,7 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
 
   // Fator de tempo mínimo: 12s cantados liberam 100% da nota
   const coverageFactor = voicedSeconds >= 12 ? 1 : 0.32 + 0.68 * (voicedSeconds / 12);
-  const rawTotal = pitch * 0.5 + sustain * 0.25 + dynamics * 0.25;
+  const rawTotal = sustain * 0.5 + pitch * 0.3 + dynamics * 0.2;
   const total = Math.max(0, Math.min(100, Math.round(rawTotal * coverageFactor)));
 
   return {

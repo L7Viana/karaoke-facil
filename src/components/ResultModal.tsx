@@ -175,15 +175,15 @@ export function ResultModal({
           <>
             <div className="result-metrics">
               <div className="result-metric">
-                <span>Afinação</span>
-                <strong className="mono">{record.breakdown.pitch}</strong>
-              </div>
-              <div className="result-metric">
-                <span>Sustentação</span>
+                <span>Sustentação (50%)</span>
                 <strong className="mono">{record.breakdown.sustain}</strong>
               </div>
               <div className="result-metric">
-                <span>Expressividade</span>
+                <span>Afinação (30%)</span>
+                <strong className="mono">{record.breakdown.pitch}</strong>
+              </div>
+              <div className="result-metric">
+                <span>Expressividade (20%)</span>
                 <strong className="mono">{record.breakdown.dynamics}</strong>
               </div>
             </div>
