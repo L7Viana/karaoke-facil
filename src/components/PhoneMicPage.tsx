@@ -627,63 +627,75 @@ export function PhoneMicPage() {
                 )}
               </div>
 
-              <div className="row" style={{ gap: 10, justifyContent: 'center', marginTop: 14 }}>
-                <span className="badge mono">Nota: {liveNote}</span>
-                <span className="badge mono">Volume: {levelPct}%</span>
-              </div>
+              <div className="phone-voice-panel">
+                <div className="phone-readout-grid">
+                  <div className="phone-readout-card">
+                    <span className="phone-readout-label">Nota</span>
+                    <span className="phone-readout-val mono">{liveNote}</span>
+                  </div>
+                  <div className="phone-readout-card">
+                    <span className="phone-readout-label">Volume</span>
+                    <span className="phone-readout-val mono">{levelPct}%</span>
+                    <div className="phone-level-track" aria-hidden="true">
+                      <div className="phone-level-fill" style={{ width: `${levelPct}%` }} />
+                    </div>
+                  </div>
+                </div>
 
-              {micMode === 'real' && (
-                <div className="row-wrap" style={{ justifyContent: 'center', gap: 6, marginTop: 12 }}>
-                  <span
-                    className={advancedNoise ? 'badge badge-primary' : 'badge badge-success'}
-                    style={{ fontSize: 11 }}
-                  >
-                    {advancedNoise ? 'Filtro avançado ativo' : 'Filtro simples ativo'}
-                  </span>
+                <div className="phone-fx-grid">
                   <button
                     type="button"
-                    className={advancedNoise ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    className={`fx-toggle${advancedNoise ? ' is-on' : ''}`}
                     aria-pressed={advancedNoise}
+                    disabled={micMode !== 'real'}
                     onClick={toggleAdvancedNoise}
                     title={
-                      advancedNoise
-                        ? 'Clique para voltar ao filtro simples (mais leve, não corta voz suave)'
-                        : 'Ativa redução avançada: corta graves/agudos (85–2800 Hz), exige maior clareza vocal e libera calibração de ruído'
+                      micMode !== 'real'
+                        ? 'Ligue o microfone para alternar o filtro'
+                        : advancedNoise
+                          ? 'Redução avançada ativa (85–2800 Hz + clareza estrita). Toque para voltar ao modo simples.'
+                          : 'Redução simples ativa (mais leve). Toque para ativar a avançada.'
                     }
                   >
-                    {advancedNoise ? 'Desativar avançado' : 'Ativar avançado'}
+                    <span className="fx-toggle-dot" aria-hidden="true" />
+                    Avançado
                   </button>
-                  {advancedNoise && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={calibrating}
-                      onClick={handleCalibrate}
-                      title="Fique em silêncio por 2s com o som ambiente tocando para filtrar o fundo"
-                    >
-                      {calibrating
-                        ? 'Calibrando (2s)...'
-                        : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+
+                  <button
+                    type="button"
+                    className="fx-toggle"
+                    disabled={micMode !== 'real' || !advancedNoise || calibrating}
+                    onClick={handleCalibrate}
+                    title={
+                      !advancedNoise
+                        ? 'Ative o filtro avançado para calibrar o ruído da sala'
+                        : 'Fique em silêncio por 2s com o som ambiente tocando para filtrar o fundo'
+                    }
+                  >
+                    {calibrating ? 'Calibrando…' : `Calibrar (${Math.round(noiseFloor * 100)}%)`}
+                  </button>
+                </div>
+
+                <div className="phone-sim-slot">
+                  {micMode === 'off' && (
+                    <button type="button" className="btn btn-sm" onClick={startSim}>
+                      Enviar voz simulada (teste)
                     </button>
                   )}
+                  {micMode === 'sim' && (
+                    <span className="badge badge-primary">
+                      Enviando voz simulada para o palco
+                    </span>
+                  )}
+                  {micMode === 'real' && (
+                    <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      {advancedNoise
+                        ? 'Filtro avançado ativo (85–2800 Hz)'
+                        : 'Filtro simples ativo (voz natural)'}
+                    </span>
+                  )}
                 </div>
-              )}
-
-              {micMode === 'off' && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ marginTop: 12 }}
-                  onClick={startSim}
-                >
-                  Enviar voz simulada (teste)
-                </button>
-              )}
-              {micMode === 'sim' && (
-                <span className="badge badge-primary" style={{ marginTop: 12 }}>
-                  Enviando voz simulada para o palco
-                </span>
-              )}
+              </div>
             </div>
 
             {warning && (

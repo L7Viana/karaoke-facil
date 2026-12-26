@@ -43,6 +43,8 @@ const STORAGE_HISTORY = 'nota100_v2_history';
 const STORAGE_SETTINGS = 'nota100_v2_settings';
 const STORAGE_ROOM = 'nota100_v2_room';
 const STORAGE_NOISE_FLOOR = 'nota100_noise_floor';
+const STORAGE_SHOW_CURVE = 'nota100_show_curve';
+const STORAGE_SHOW_METRICS = 'nota100_show_metrics';
 
 const PHONE_COLORS = ['#a855f7', '#38bdf8', '#10b981', '#fb7185', '#f59e0b', '#e879f9'];
 
@@ -142,6 +144,20 @@ function MainKaraokeStage() {
       return localStorage.getItem(ADVANCED_NOISE_STORAGE_KEY) === '1';
     } catch {
       return false;
+    }
+  });
+  const [showCurve, setShowCurve] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SHOW_CURVE) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [showMetrics, setShowMetrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SHOW_METRICS) !== '0';
+    } catch {
+      return true;
     }
   });
   const [calibrating, setCalibrating] = useState(false);
@@ -564,6 +580,32 @@ function MainKaraokeStage() {
       return next;
     });
   }, [notify]);
+
+  const toggleShowCurve = useCallback(() => {
+    setShowCurve((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_SHOW_CURVE, next ? '1' : '0');
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const toggleShowMetrics = useCallback(() => {
+    setShowMetrics((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_SHOW_METRICS, next ? '1' : '0');
+      } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (showCurve) {
+      drawPitch();
+    }
+  }, [showCurve, drawPitch]);
 
   const handleCalibrateLocal = useCallback(async () => {
     if (calibrating) return;
@@ -1183,87 +1225,132 @@ function MainKaraokeStage() {
 
         {/* Live Voice-Only Monitor */}
         <section className="voice-strip">
-          <div className="voice-strip-head">
-            <div className="row-wrap" style={{ gap: 8 }}>
-              <span className="label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <div className="voice-strip-bar">
+            <div className="voice-strip-id">
+              <span className="label" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                 <Mic size={13} style={{ color: 'var(--primary)' }} />
-                Avaliação Exclusiva de Voz
+                Voz ao vivo
               </span>
-              <span className="chip" style={{ fontSize: 11.5 }}>{currentMicLabel}</span>
-              <span
-                className={advancedNoise ? 'badge badge-primary' : 'badge badge-success'}
-                style={{ fontSize: 11 }}
-              >
-                {advancedNoise ? 'Filtro avançado' : 'Filtro simples'}
+              <span className="voice-mic-tag" title={currentMicLabel}>
+                {currentMicLabel}
               </span>
-              {micMode === 'local' && (
-                <>
-                  <button
-                    type="button"
-                    className={advancedNoise ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
-                    style={{ height: 26, padding: '0 9px', fontSize: 11 }}
-                    aria-pressed={advancedNoise}
-                    onClick={toggleAdvancedNoise}
-                    title={
-                      advancedNoise
-                        ? 'Clique para voltar ao filtro simples (mais leve, não corta voz suave)'
-                        : 'Ativa redução avançada: corta graves/agudos (85–2800 Hz), exige maior clareza vocal e libera calibração de ruído'
-                    }
-                  >
-                    {advancedNoise ? 'Desativar avançado' : 'Ativar avançado'}
-                  </button>
-                  {advancedNoise && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      style={{ height: 26, padding: '0 8px', fontSize: 11 }}
-                      disabled={calibrating}
-                      onClick={handleCalibrateLocal}
-                      title="Fique em silêncio por 2s com o som ambiente tocando para calibrar o corte de ruído"
-                    >
-                      {calibrating ? 'Calibrando...' : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
-                    </button>
-                  )}
-                </>
-              )}
             </div>
 
-            {isGroupMode ? (
-              <div className="voice-live-pills">
-                <span className="chip mono">Nota única (grupo): {liveNote}</span>
+            <div className="voice-toggles">
+              <button
+                type="button"
+                className={`fx-toggle${advancedNoise ? ' is-on' : ''}`}
+                aria-pressed={advancedNoise}
+                disabled={micMode !== 'local'}
+                onClick={toggleAdvancedNoise}
+                title={
+                  micMode !== 'local'
+                    ? 'No modo celular, ajuste o filtro direto na tela do celular (/mic)'
+                    : advancedNoise
+                      ? 'Redução avançada ativa (85–2800 Hz + clareza estrita). Clique para voltar ao modo simples.'
+                      : 'Redução simples ativa (mais leve). Clique para ativar a redução avançada.'
+                }
+              >
+                <span className="fx-toggle-dot" aria-hidden="true" />
+                Avançado
+              </button>
+
+              <button
+                type="button"
+                className="fx-toggle fx-calibrate-btn"
+                disabled={micMode !== 'local' || !advancedNoise || calibrating}
+                onClick={handleCalibrateLocal}
+                title={
+                  micMode !== 'local'
+                    ? 'No modo celular, calibre o ruído direto no celular (/mic)'
+                    : !advancedNoise
+                      ? 'Ative o filtro avançado para calibrar o ruído da sala'
+                      : 'Fique em silêncio por 2s com o som ambiente tocando para calibrar o corte de ruído'
+                }
+              >
+                {calibrating ? 'Calibrando…' : `Calibrar (${Math.round(noiseFloor * 100)}%)`}
+              </button>
+
+              <button
+                type="button"
+                className={`fx-toggle${showMetrics ? ' is-on' : ''}`}
+                aria-pressed={showMetrics}
+                onClick={toggleShowMetrics}
+                title="Mostrar ou ocultar as métricas em tempo real"
+              >
+                <span className="fx-toggle-dot" aria-hidden="true" />
+                Métricas
+              </button>
+
+              <button
+                type="button"
+                className={`fx-toggle${showCurve ? ' is-on' : ''}`}
+                aria-pressed={showCurve}
+                onClick={toggleShowCurve}
+                title="Mostrar ou ocultar o gráfico da curva vocal"
+              >
+                <span className="fx-toggle-dot" aria-hidden="true" />
+                Curva
+              </button>
+            </div>
+          </div>
+
+          {showMetrics &&
+            (isGroupMode ? (
+              <div className="voice-group-row">
+                <span className="voice-group-chip" style={{ borderColor: 'var(--primary)' }}>
+                  <span style={{ color: 'var(--text-muted)' }}>Nota única</span>
+                  <strong>{liveNote}</strong>
+                </span>
                 {activePhonesList.map((p) => {
                   const col = getPhoneColor(p.id);
                   const st = phoneLiveStats[p.id];
                   return (
                     <span
                       key={p.id}
-                      className="chip mono"
-                      style={{ borderColor: col, color: 'var(--text)' }}
+                      className="voice-group-chip"
+                      style={{ borderColor: col }}
                     >
-                      <span className="phone-color-dot" style={{ background: col }} />
-                      {p.name}: {st ? st.note : '—'}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span className="phone-color-dot" style={{ background: col }} />
+                        <span className="truncate" style={{ maxWidth: 90 }}>{p.name}</span>
+                      </span>
+                      <strong>{st ? st.note : '—'}</strong>
                     </span>
                   );
                 })}
               </div>
             ) : (
-              <div className="voice-live-pills">
-                <span className="chip mono">Nota: {liveNote}</span>
-                <span className="chip mono">Afinação: {liveStats.pitch || '—'}</span>
-                <span className="chip mono">Sustentação: {liveStats.sustain || '—'}</span>
-                <span className="chip mono">Expressividade: {liveStats.dynamics || '—'}</span>
+              <div className="voice-metrics-grid">
+                <div className="voice-metric-card">
+                  <span className="voice-metric-label">Nota</span>
+                  <span className="voice-metric-value mono">{liveNote}</span>
+                </div>
+                <div className="voice-metric-card">
+                  <span className="voice-metric-label">Sustentação</span>
+                  <span className="voice-metric-value mono">{liveStats.sustain || '—'}</span>
+                </div>
+                <div className="voice-metric-card">
+                  <span className="voice-metric-label">Afinação</span>
+                  <span className="voice-metric-value mono">{liveStats.pitch || '—'}</span>
+                </div>
+                <div className="voice-metric-card">
+                  <span className="voice-metric-label">Expressiv.</span>
+                  <span className="voice-metric-value mono">{liveStats.dynamics || '—'}</span>
+                </div>
               </div>
-            )}
-          </div>
+            ))}
 
-          <div className="voice-canvas-box">
-            <canvas ref={canvasRef} style={{ width: '100%', height: 76, display: 'block' }} />
-          </div>
+          {showCurve && (
+            <div className="voice-canvas-box">
+              <canvas ref={canvasRef} style={{ width: '100%', height: 76, display: 'block' }} />
+            </div>
+          )}
 
           {(micMode === 'phone' && activePhoneIds.length === 0
             ? 'Escaneie o QR Code ou ative um celular na lateral para avaliar a voz.'
             : micWarning) && (
-            <p style={{ margin: '8px 0 0', fontSize: 12, color: 'var(--primary)' }}>
+            <p className="voice-notice">
               {micMode === 'phone' && activePhoneIds.length === 0
                 ? 'Escaneie o QR Code ou ative um celular na lateral para avaliar a voz.'
                 : micWarning}
