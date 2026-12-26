@@ -26,10 +26,11 @@ import type {
   YouTubeSearchResult,
 } from './types';
 import {
-  autoCorrelate,
+  ADVANCED_NOISE_STORAGE_KEY,
   calibrateRoomNoise,
   createVoiceAnalyser,
   DEFAULT_NOISE_FLOOR,
+  detectVoicePitch,
   freqToNoteInfo,
   midiToNoteName,
   openVoiceStream,
@@ -136,6 +137,13 @@ function MainKaraokeStage() {
       return DEFAULT_NOISE_FLOOR;
     }
   });
+  const [advancedNoise, setAdvancedNoise] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADVANCED_NOISE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [calibrating, setCalibrating] = useState(false);
 
   // Refs for real-time audio loops & WebSocket
@@ -153,7 +161,9 @@ function MainKaraokeStage() {
   const localAnalyserRef = useRef<AnalyserNode | null>(null);
   const localBufRef = useRef<Float32Array | null>(null);
   const localCleanupRef = useRef<(() => void) | null>(null);
+  const localSetAdvancedRef = useRef<((advanced: boolean) => void) | null>(null);
   const noiseFloorRef = useRef(noiseFloor);
+  const advancedNoiseRef = useRef(advancedNoise);
   const rafRef = useRef<number>(0);
   const simPhaseRef = useRef(0);
   const finishLockRef = useRef(false);
@@ -164,6 +174,11 @@ function MainKaraokeStage() {
   useEffect(() => {
     noiseFloorRef.current = noiseFloor;
   }, [noiseFloor]);
+
+  useEffect(() => {
+    advancedNoiseRef.current = advancedNoise;
+    localSetAdvancedRef.current?.(advancedNoise);
+  }, [advancedNoise]);
 
   const getPhoneColor = useCallback(
     (deviceId: string): string => phoneColors[deviceId] ?? PHONE_COLORS[0],
@@ -528,11 +543,27 @@ function MainKaraokeStage() {
     cancelAnimationFrame(rafRef.current);
     localCleanupRef.current?.();
     localCleanupRef.current = null;
+    localSetAdvancedRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     localAnalyserRef.current = null;
     localBufRef.current = null;
   }, []);
+
+  const toggleAdvancedNoise = useCallback(() => {
+    setAdvancedNoise((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ADVANCED_NOISE_STORAGE_KEY, next ? '1' : '0');
+      } catch { /* ignore */ }
+      notify(
+        next
+          ? 'Redução avançada ativada (passa-faixa 85–2800 Hz + clareza estrita).'
+          : 'Redução simples ativada (mais leve, não corta voz suave).',
+      );
+      return next;
+    });
+  }, [notify]);
 
   const handleCalibrateLocal = useCallback(async () => {
     if (calibrating) return;
@@ -545,7 +576,7 @@ function MainKaraokeStage() {
       let targetBuf = localBufRef.current;
       if (!targetAnalyser || !targetBuf) {
         tempStream = await openVoiceStream();
-        const pipe = createVoiceAnalyser(tempStream);
+        const pipe = createVoiceAnalyser(tempStream, true);
         if (!pipe) throw new Error('AudioContext indisponível');
         targetAnalyser = pipe.analyser;
         targetBuf = pipe.buffer;
@@ -590,7 +621,12 @@ function MainKaraokeStage() {
             localAnalyserRef.current.getFloatTimeDomainData(
               localBufRef.current as Float32Array<ArrayBuffer>,
             );
-            const { freq, rms } = autoCorrelate(localBufRef.current, sr, noiseFloorRef.current);
+            const { freq, rms } = detectVoicePitch(
+              localBufRef.current,
+              sr,
+              advancedNoiseRef.current,
+              noiseFloorRef.current,
+            );
             if (freq > 0) {
               const info = freqToNoteInfo(freq);
               ingestSoloFrame({
@@ -661,7 +697,7 @@ function MainKaraokeStage() {
             stream.getTracks().forEach((t) => t.stop());
             return;
           }
-          const pipeline = createVoiceAnalyser(stream);
+          const pipeline = createVoiceAnalyser(stream, advancedNoiseRef.current);
           if (!pipeline) {
             stream.getTracks().forEach((t) => t.stop());
             return;
@@ -671,6 +707,7 @@ function MainKaraokeStage() {
           localAnalyserRef.current = pipeline.analyser;
           localBufRef.current = pipeline.buffer;
           localCleanupRef.current = pipeline.cleanup;
+          localSetAdvancedRef.current = pipeline.setAdvanced;
           startLoop();
         })
         .catch(() => {
@@ -1153,20 +1190,41 @@ function MainKaraokeStage() {
                 Avaliação Exclusiva de Voz
               </span>
               <span className="chip" style={{ fontSize: 11.5 }}>{currentMicLabel}</span>
-              <span className="badge badge-success" style={{ fontSize: 11 }}>
-                Filtro vocal
+              <span
+                className={advancedNoise ? 'badge badge-primary' : 'badge badge-success'}
+                style={{ fontSize: 11 }}
+              >
+                {advancedNoise ? 'Filtro avançado' : 'Filtro simples'}
               </span>
               {micMode === 'local' && (
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ height: 26, padding: '0 8px', fontSize: 11 }}
-                  disabled={calibrating}
-                  onClick={handleCalibrateLocal}
-                  title="Fique em silêncio por 2s com o som ambiente tocando para calibrar o corte de ruído"
-                >
-                  {calibrating ? 'Calibrando...' : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={advancedNoise ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    style={{ height: 26, padding: '0 9px', fontSize: 11 }}
+                    aria-pressed={advancedNoise}
+                    onClick={toggleAdvancedNoise}
+                    title={
+                      advancedNoise
+                        ? 'Clique para voltar ao filtro simples (mais leve, não corta voz suave)'
+                        : 'Ativa redução avançada: corta graves/agudos (85–2800 Hz), exige maior clareza vocal e libera calibração de ruído'
+                    }
+                  >
+                    {advancedNoise ? 'Desativar avançado' : 'Ativar avançado'}
+                  </button>
+                  {advancedNoise && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                      disabled={calibrating}
+                      onClick={handleCalibrateLocal}
+                      title="Fique em silêncio por 2s com o som ambiente tocando para calibrar o corte de ruído"
+                    >
+                      {calibrating ? 'Calibrando...' : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+                    </button>
+                  )}
+                </>
               )}
             </div>
 

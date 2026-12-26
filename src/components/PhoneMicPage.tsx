@@ -16,10 +16,11 @@ import {
 import { CLASSIC_KARAOKE_SONGS } from '../data/presets';
 import type { Singer, YouTubeSearchResult } from '../types';
 import {
-  autoCorrelate,
+  ADVANCED_NOISE_STORAGE_KEY,
   calibrateRoomNoise,
   createVoiceAnalyser,
   DEFAULT_NOISE_FLOOR,
+  detectVoicePitch,
   freqToNoteInfo,
   openVoiceStream,
 } from '../utils/audio';
@@ -77,6 +78,13 @@ export function PhoneMicPage() {
       return DEFAULT_NOISE_FLOOR;
     }
   });
+  const [advancedNoise, setAdvancedNoise] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADVANCED_NOISE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [calibrating, setCalibrating] = useState(false);
 
   // Song search state (controle remoto karaokê)
@@ -92,7 +100,9 @@ export function PhoneMicPage() {
   const analyserRef = useRef<AnalyserNode | null>(null);
   const bufRef = useRef<Float32Array | null>(null);
   const pipelineCleanupRef = useRef<(() => void) | null>(null);
+  const setAdvancedRef = useRef<((advanced: boolean) => void) | null>(null);
   const noiseFloorRef = useRef(noiseFloor);
+  const advancedNoiseRef = useRef(advancedNoise);
   const simPhaseRef = useRef(0);
   const lastSendRef = useRef(0);
   const modeRef = useRef<'off' | 'real' | 'sim'>('off');
@@ -101,6 +111,11 @@ export function PhoneMicPage() {
   useEffect(() => {
     noiseFloorRef.current = noiseFloor;
   }, [noiseFloor]);
+
+  useEffect(() => {
+    advancedNoiseRef.current = advancedNoise;
+    setAdvancedRef.current?.(advancedNoise);
+  }, [advancedNoise]);
 
   const showSent = (title: string) => {
     setSentNotice(title);
@@ -248,6 +263,7 @@ export function PhoneMicPage() {
     cancelAnimationFrame(rafRef.current);
     pipelineCleanupRef.current?.();
     pipelineCleanupRef.current = null;
+    setAdvancedRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     analyserRef.current = null;
@@ -269,7 +285,12 @@ export function PhoneMicPage() {
       if (modeRef.current === 'real' && analyserRef.current && bufRef.current) {
         const sr = analyserRef.current.context.sampleRate;
         analyserRef.current.getFloatTimeDomainData(bufRef.current as Float32Array<ArrayBuffer>);
-        const res = autoCorrelate(bufRef.current, sr, noiseFloorRef.current);
+        const res = detectVoicePitch(
+          bufRef.current,
+          sr,
+          advancedNoiseRef.current,
+          noiseFloorRef.current,
+        );
         freq = res.freq;
         rms = res.rms;
       } else {
@@ -336,7 +357,7 @@ export function PhoneMicPage() {
     }
     try {
       const stream = await openVoiceStream();
-      const pipeline = createVoiceAnalyser(stream);
+      const pipeline = createVoiceAnalyser(stream, advancedNoiseRef.current);
       if (!pipeline) {
         stream.getTracks().forEach((t) => t.stop());
         throw new Error('AudioContext indisponível');
@@ -345,11 +366,24 @@ export function PhoneMicPage() {
       analyserRef.current = pipeline.analyser;
       bufRef.current = pipeline.buffer;
       pipelineCleanupRef.current = pipeline.cleanup;
+      setAdvancedRef.current = pipeline.setAdvanced;
       modeRef.current = 'real';
       setMicMode('real');
     } catch {
       setWarning('Permissão de microfone negada. Libere nas configurações do navegador ou teste no modo simulado.');
     }
+  };
+
+  const toggleAdvancedNoise = () => {
+    setAdvancedNoise((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ADVANCED_NOISE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const handleCalibrate = async () => {
@@ -600,20 +634,38 @@ export function PhoneMicPage() {
 
               {micMode === 'real' && (
                 <div className="row-wrap" style={{ justifyContent: 'center', gap: 6, marginTop: 12 }}>
-                  <span className="badge badge-success" style={{ fontSize: 11 }}>
-                    Filtro vocal ativo
+                  <span
+                    className={advancedNoise ? 'badge badge-primary' : 'badge badge-success'}
+                    style={{ fontSize: 11 }}
+                  >
+                    {advancedNoise ? 'Filtro avançado ativo' : 'Filtro simples ativo'}
                   </span>
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    disabled={calibrating}
-                    onClick={handleCalibrate}
-                    title="Fique em silêncio por 2s com o som ambiente tocando para filtrar o fundo"
+                    className={advancedNoise ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    aria-pressed={advancedNoise}
+                    onClick={toggleAdvancedNoise}
+                    title={
+                      advancedNoise
+                        ? 'Clique para voltar ao filtro simples (mais leve, não corta voz suave)'
+                        : 'Ativa redução avançada: corta graves/agudos (85–2800 Hz), exige maior clareza vocal e libera calibração de ruído'
+                    }
                   >
-                    {calibrating
-                      ? 'Calibrando (2s)...'
-                      : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+                    {advancedNoise ? 'Desativar avançado' : 'Ativar avançado'}
                   </button>
+                  {advancedNoise && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={calibrating}
+                      onClick={handleCalibrate}
+                      title="Fique em silêncio por 2s com o som ambiente tocando para filtrar o fundo"
+                    >
+                      {calibrating
+                        ? 'Calibrando (2s)...'
+                        : `Calibrar ruído (${Math.round(noiseFloor * 100)}%)`}
+                    </button>
+                  )}
                 </div>
               )}
 

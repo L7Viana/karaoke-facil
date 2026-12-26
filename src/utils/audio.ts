@@ -1,7 +1,10 @@
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
 
+export const SIMPLE_NOISE_FLOOR = 0.015;
+export const SIMPLE_VOCAL_CLARITY = 0.48;
 export const DEFAULT_NOISE_FLOOR = 0.022;
 export const MIN_VOCAL_CLARITY = 0.62;
+export const ADVANCED_NOISE_STORAGE_KEY = 'nota100_noise_advanced';
 
 /**
  * Constraints nativas do navegador para priorizar a voz e reduzir ruído/eco ambiente.
@@ -44,15 +47,21 @@ export function getAudioContext(): AudioContext | null {
 export interface VoiceAnalyserPipeline {
   analyser: AnalyserNode;
   buffer: Float32Array;
+  setAdvanced: (advanced: boolean) => void;
   cleanup: () => void;
 }
 
 /**
- * Cria cadeia Web Audio com filtro passa-faixa focado na voz humana (85 Hz – 2800 Hz):
- * - Passa-alta (85 Hz): corta graves de baixo, bumbo, batidas na mesa e ronco da sala.
- * - Passa-baixa (2800 Hz): corta pratos, chiados e ruídos agudos mantendo os harmônicos da voz.
+ * Cria cadeia Web Audio com dois modos (ajustáveis em tempo real sem reiniciar o microfone):
+ * - Simples (padrão): passa-alta leve (65 Hz) + passa-baixa aberto (16 kHz), mantendo a
+ *   redução nativa do navegador sem cortar vozes suaves ou agudos naturais.
+ * - Avançado: passa-faixa estrito na voz humana (85 Hz – 2800 Hz), cortando graves de
+ *   baixo/bumbo/mesa e agudos de pratos/chiados/TV ao fundo.
  */
-export function createVoiceAnalyser(stream: MediaStream): VoiceAnalyserPipeline | null {
+export function createVoiceAnalyser(
+  stream: MediaStream,
+  advanced = false,
+): VoiceAnalyserPipeline | null {
   const ctx = getAudioContext();
   if (!ctx) return null;
 
@@ -60,13 +69,17 @@ export function createVoiceAnalyser(stream: MediaStream): VoiceAnalyserPipeline 
 
   const highpass = ctx.createBiquadFilter();
   highpass.type = 'highpass';
-  highpass.frequency.value = 85;
   highpass.Q.value = 0.7;
 
   const lowpass = ctx.createBiquadFilter();
   lowpass.type = 'lowpass';
-  lowpass.frequency.value = 2800;
   lowpass.Q.value = 0.7;
+
+  const applyMode = (isAdvanced: boolean) => {
+    highpass.frequency.value = isAdvanced ? 85 : 65;
+    lowpass.frequency.value = isAdvanced ? 2800 : 16000;
+  };
+  applyMode(advanced);
 
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 2048;
@@ -81,6 +94,7 @@ export function createVoiceAnalyser(stream: MediaStream): VoiceAnalyserPipeline 
   return {
     analyser,
     buffer,
+    setAdvanced: applyMode,
     cleanup: () => {
       try {
         source.disconnect();
@@ -270,6 +284,21 @@ export function autoCorrelate(
   }
 
   return { freq, rms, clarity: Math.min(1, bestCorr) };
+}
+
+/**
+ * Executa detecção de afinação no modo simples (mais aberto para não cortar voz suave)
+ * ou avançado (exige mais clareza harmônica e usa o piso calibrado da sala).
+ */
+export function detectVoicePitch(
+  buf: Float32Array,
+  sampleRate: number,
+  advanced: boolean,
+  advancedNoiseFloor = DEFAULT_NOISE_FLOOR,
+): PitchDetectionResult {
+  return advanced
+    ? autoCorrelate(buf, sampleRate, advancedNoiseFloor, MIN_VOCAL_CLARITY)
+    : autoCorrelate(buf, sampleRate, SIMPLE_NOISE_FLOOR, SIMPLE_VOCAL_CLARITY);
 }
 
 /**
