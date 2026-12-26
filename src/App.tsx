@@ -314,7 +314,7 @@ function MainKaraokeStage() {
           ctx.strokeStyle = fixedColor;
         } else {
           const absC = Math.abs(curr.cents);
-          ctx.strokeStyle = absC <= 12 ? successCol : absC <= 24 ? primaryCol : coralCol;
+          ctx.strokeStyle = absC <= 22 ? successCol : absC <= 34 ? primaryCol : coralCol;
         }
         ctx.beginPath();
         ctx.moveTo(x1, y1);
