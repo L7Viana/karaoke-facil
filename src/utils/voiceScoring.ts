@@ -33,8 +33,39 @@ function smoothGlitches(voiced: VoiceFrame[]): VoiceFrame[] {
  *   e tolerância natural ao vibrato (avalia positivamente quando próximo ao tom correto).
  * - Projeção & Expressividade (20%): volume vocal firme (sem sussurro nem grito estourado) e
  *   variação expressiva ao longo da música.
- * - Participação mínima: 12s cantados já liberam 100% da nota (evita nota alta cantando só 2s).
+ * - Participação mínima: 6s cantados (tempo real) já liberam 100% da nota (evita nota alta cantando só 2s).
  */
+const DEFAULT_FRAME_MS = 60;
+const MAX_FRAME_DELTA_MS = 400;
+
+function getFrameDeltaMs(prev: VoiceFrame | undefined, curr: VoiceFrame): number {
+  if (prev && Number.isFinite(prev.ts) && Number.isFinite(curr.ts)) {
+    const dt = curr.ts - prev.ts;
+    if (dt >= 0) {
+      return Math.min(dt, MAX_FRAME_DELTA_MS);
+    }
+  }
+  return DEFAULT_FRAME_MS;
+}
+
+function measureVoicedTiming(
+  frames: VoiceFrame[],
+  firstVoicedIdx: number,
+): { voicedMs: number; activeElapsedMs: number } {
+  if (firstVoicedIdx < 0) return { voicedMs: 0, activeElapsedMs: 0 };
+  let voicedMs = 0;
+  let activeElapsedMs = 0;
+  for (let i = firstVoicedIdx; i < frames.length; i++) {
+    const curr = frames[i];
+    const dt = i === firstVoicedIdx ? DEFAULT_FRAME_MS : getFrameDeltaMs(frames[i - 1], curr);
+    activeElapsedMs += dt;
+    if (curr.voiced && curr.freq > 0) {
+      voicedMs += dt;
+    }
+  }
+  return { voicedMs, activeElapsedMs };
+}
+
 export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
   if (frames.length === 0) {
     return {
@@ -47,9 +78,11 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
     };
   }
 
+  const firstVoicedIdx = frames.findIndex((f) => f.voiced && f.freq > 0);
   const rawVoiced = frames.filter((f) => f.voiced && f.freq > 0);
   const usedSimulator = frames.some((f) => f.simulated);
-  const voicedSeconds = Math.round(rawVoiced.length * 0.06 * 10) / 10;
+  const { voicedMs, activeElapsedMs } = measureVoicedTiming(frames, firstVoicedIdx);
+  const voicedSeconds = Math.round((voicedMs / 1000) * 10) / 10;
 
   if (rawVoiced.length < 4) {
     return {
@@ -109,8 +142,8 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
     Math.min(100, Math.round(pitchCurve * 0.5 + accuracyScore * 0.5 - wobblePenalty - offPenalty)),
   );
 
-  // 2) Sustentação & Controle (50%) — tolera intros/solos instrumentais
-  const voicedRatio = rawVoiced.length / Math.max(1, frames.length);
+  // 2) Sustentação & Controle (50%) — ignora introdução instrumental (conta a partir da 1ª nota)
+  const voicedRatio = activeElapsedMs > 0 ? voicedMs / activeElapsedMs : 0;
   const presenceFactor = Math.min(1, Math.pow(voicedRatio / 0.58, 1.15));
 
   let smoothTransitions = 0;
@@ -169,8 +202,8 @@ export function calculateVoiceScore(frames: VoiceFrame[]): VoiceScoreBreakdown {
   const expressivity = Math.min(26, (stdRms / 0.05) * 26);
   const dynamics = Math.max(16, Math.min(100, Math.round(projection + expressivity)));
 
-  // Fator de tempo mínimo: 12s cantados liberam 100% da nota
-  const coverageFactor = voicedSeconds >= 12 ? 1 : 0.32 + 0.68 * (voicedSeconds / 12);
+  // Fator de tempo mínimo: 6s cantados (tempo real) liberam 100% da nota
+  const coverageFactor = voicedSeconds >= 6 ? 1 : 0.32 + 0.68 * (voicedSeconds / 6);
   const rawTotal = sustain * 0.5 + pitch * 0.3 + dynamics * 0.2;
   const total = Math.max(0, Math.min(100, Math.round(rawTotal * coverageFactor)));
 
